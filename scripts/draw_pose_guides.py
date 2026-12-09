@@ -1,0 +1,145 @@
+"""Draw the neutral motion references shipped with the Seedream workflow."""
+import json
+import math
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from portrait_pet.catalog import ASSETS, MOTIONS
+
+CELL = 256
+STAND = {
+    "head": (128, 67), "neck": (128, 100), "hip": (128, 161),
+    "el": (95, 135), "er": (161, 135), "hl": (93, 162), "hr": (163, 162),
+    "kl": (110, 192), "kr": (146, 192), "fl": (108, 222), "fr": (148, 222),
+}
+SIT = {
+    "head": (129, 111), "neck": (130, 144), "hip": (134, 213),
+    "el": (98, 179), "er": (161, 178), "hl": (111, 185), "hr": (142, 184),
+    "kl": (104, 183), "kr": (148, 184), "fl": (103, 223), "fr": (148, 223),
+}
+SQUAT = {**STAND, "head": (128, 91), "neck": (128, 124), "hip": (128, 189),
+         "el": (87, 158), "er": (168, 158), "hl": (91, 196), "hr": (163, 196),
+         "kl": (100, 186), "kr": (156, 186), "fl": (105, 223), "fr": (151, 223)}
+COLORS = {"outline": "#4f485a", "body": "#a59db2", "limb": "#c8c0d1", "face": "#e6e0eb"}
+
+
+def pose_at(keyframes, position):
+    for (a_time, a), (b_time, b) in zip(keyframes, keyframes[1:]):
+        if a_time <= position <= b_time:
+            u = (position - a_time) / (b_time - a_time)
+            return {joint: (x + (b[joint][0] - x) * u, y + (b[joint][1] - y) * u)
+                    for joint, (x, y) in a.items()}
+    return keyframes[-1][1]
+
+
+def shift(pose, x, y, joints=None):
+    names = pose.keys() if joints is None else joints
+    return {**pose, **{n: (pose[n][0] + x, pose[n][1] + y) for n in names}}
+
+
+def motion_pose(key, index, count):
+    t = index / (count - 1)
+    base = SIT if key.startswith("sit_") or key == "idle_sit" else STAND
+    expression = "neutral"
+    if key.startswith("idle_"):
+        expression = "blink" if index in (7, 8, 31, 32) else "neutral"
+        height = math.sin(t * 4 * math.pi) * 1.6
+        return shift(base, 0, height, ("head", "neck", "el", "er", "hl", "hr")), expression
+    if key in ("stand2sit", "sit2stand"):
+        t = 1 - t if key == "sit2stand" else t
+        braced = {**SIT, "hr": (181, 218), "er": (166, 183), "hl": (98, 200)}
+        return pose_at([(0, STAND), (0.38, SQUAT), (0.72, braced), (1, SIT)], t), expression
+    if key == "jump":
+        lift = {**STAND, "el": (87, 130), "er": (169, 130), "hl": (76, 112), "hr": (180, 112),
+                "kl": (106, 179), "kr": (149, 179), "fl": (115, 205), "fr": (141, 205)}
+        return pose_at([(0, STAND), (0.18, SQUAT), (0.44, shift(lift, 0, -34)), (0.60, shift(lift, 0, -24)),
+                        (0.80, SQUAT), (1, STAND)], t), "open" if 0.30 < t < 0.72 else expression
+    if key.endswith("nod") or key == "sit_doze":
+        delta = 9 if key.endswith("nod") else 17
+        changed = shift(base, 3, delta, ("head",))
+        if (key.endswith("nod") and 0.35 < t < 0.67) or (key == "sit_doze" and 0.24 < t < 0.80):
+            expression = "blink"
+    elif key.endswith("heart"):
+        changed = {**base, "el": (102, base["neck"][1] + 39), "er": (154, base["neck"][1] + 39),
+                   "hl": (122, base["neck"][1] + 25), "hr": (135, base["neck"][1] + 25)}
+    elif key.endswith("glasses"):
+        changed = {**base, "er": (162, base["neck"][1] + 18), "hr": (133, base["head"][1] + 7)}
+    elif key == "kiss":
+        touch = {**base, "er": (164, 119), "hr": (130, 89)}
+        extend = {**base, "er": (162, 118), "hr": (183, 97)}
+        return pose_at([(0, base), (0.35, touch), (0.63, extend), (1, base)], t), "pout" if 0.24 < t < 0.72 else expression
+    elif key == "sit_pout":
+        changed = shift(base, 0, 3, ("head",))
+        expression = "pout" if 0.22 < t < 0.80 else expression
+    else:  # sit_rock
+        upper = ("head", "neck", "el", "er", "hl", "hr")
+        return shift(base, math.sin(t * 4 * math.pi) * 10, abs(math.sin(t * 4 * math.pi)) * 3, upper), expression
+    return pose_at([(0, base), (0.39, changed), (0.64, changed), (1, base)], t), expression
+
+
+def figure(pose, expression, head_radius=35):
+    out = Image.new("RGBA", (CELL, CELL))
+    draw = ImageDraw.Draw(out)
+    edge, body, limb, face = (COLORS[n] for n in ("outline", "body", "limb", "face"))
+    def oval(center, x, y, color, outline=None):
+        cx, cy = center
+        draw.ellipse((cx - x, cy - y, cx + x, cy + y), fill=color, outline=outline, width=3)
+    def segment(points, width, color):
+        for thickness, fill in ((width + 5, edge), (width, color)):
+            draw.line(points, fill=fill, width=thickness, joint="curve")
+            for point in points:
+                oval(point, thickness // 2, thickness // 2, fill)
+    hx, hy = pose["hip"]
+    nx, ny = pose["neck"]
+    segment([pose["neck"], pose["hip"]], 39, body)
+    for i, sign in (("l", -1), ("r", 1)):
+        segment([(hx + 10 * sign, hy), pose[f"k{i}"], pose[f"f{i}"]], 18, body)
+        oval(pose[f"f{i}"], 12, 8, limb, edge)
+    for i, sign in (("l", -1), ("r", 1)):
+        segment([(nx + 19 * sign, ny + 14), pose[f"e{i}"], pose[f"h{i}"]], 12, limb)
+        oval(pose[f"h{i}"], 8, 8, face, edge)
+    x, y = pose["head"]
+    oval((x, y), 33, head_radius, face, edge)
+    for offset in (-13, 13):
+        if expression == "blink":
+            draw.arc((x + offset - 5, y + 1, x + offset + 5, y + 9), 195, 345, fill=edge, width=3)
+        else:
+            oval((x + offset, y + 3), 3, 5, edge)
+    if expression in ("pout", "open"):
+        oval((x, y + 16), 4, 4 if expression == "pout" else 6, edge)
+    else:
+        draw.arc((x - 6, y + 12, x + 6, y + 19), 10, 170, fill=edge, width=2)
+    # A raised hand belongs in front of the face during the relevant poses.
+    for name in ("hl", "hr"):
+        px, py = pose[name]
+        if abs(px - x) < 34 and py < y + 36:
+            oval((px, py), 8, 8, face, edge)
+    return out
+
+
+def main():
+    assets = ASSETS / "poses"
+    assets.mkdir(exist_ok=True)
+    mannequin = figure(STAND, "neutral", head_radius=31)
+    portrait_guide = Image.new("RGB", mannequin.size, "#f5f0e9")
+    portrait_guide.paste(mannequin, mask=mannequin.getchannel("A"))
+    portrait_guide.resize((448, 448), Image.Resampling.LANCZOS).save(ASSETS / "proportion.png", optimize=True)
+    geometry = {}
+    for motion in MOTIONS:
+        geometry[motion.key] = []
+        for sheet in range(motion.count // 16):
+            atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
+            for tile in range(16):
+                pose, expression = motion_pose(motion.key, sheet * 16 + tile, motion.count)
+                frame = figure(pose, expression)
+                geometry[motion.key].append(frame.getbbox())
+                atlas.paste(frame, (tile % 4 * CELL, tile // 4 * CELL), frame)
+            atlas.save(assets / f"{motion.key}-{sheet + 1}.jpg", quality=89, subsampling=0, optimize=True)
+    (assets / "geometry.json").write_text(json.dumps(geometry, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

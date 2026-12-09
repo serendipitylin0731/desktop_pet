@@ -1,0 +1,133 @@
+import hashlib
+import tempfile
+import threading
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+from portrait_pet.catalog import MOTIONS, MOTION_BY_KEY
+from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
+from portrait_pet.seedream import GenerationError, Provider
+from portrait_pet.store import Library
+from portrait_pet.workflow import Stopped, make_motion, make_portrait
+
+
+def render_fixture(grid=1, missing=None, background="#f92be3"):
+    side = 268
+    img = Image.new("RGB", (grid * side, grid * side), background)
+    draw = ImageDraw.Draw(img)
+    for idx in range(grid * grid):
+        if idx == missing:
+            continue
+        x, y = idx % grid * side, idx // grid * side
+        draw.ellipse((x + 91, y + 34, x + 177, y + 116), fill="#53403A")
+        draw.rounded_rectangle((x + 105, y + 105, x + 162, y + 226), 15, fill="#536d64")
+        draw.rectangle((x + 105, y + 169, x + 126 + idx, y + 223), fill="#43332f")
+    out = BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+class PipelineTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.home = Path(self.directory.name)
+        self.library = Library(self.home)
+        self.project = self.library.create("合成测试")
+        self.config = Provider("test-only-key", "doubao-seedream-5-5-261028")
+        self.cancelled = threading.Event()
+
+    def test_selection_crops_and_prioritizes_target(self):
+        source = Image.new("RGB", (1200, 600), "#365314")
+        ImageDraw.Draw(source).rectangle((700, 0, 1199, 599), fill="#b45309")
+        mask = Image.new("L", source.size)
+        ImageDraw.Draw(mask).rectangle((810, 24, 1100, 599), fill=255)
+        out = target_photo(source, mask)
+        self.assertLess(out.width, 450)
+        self.assertEqual(out.getpixel((out.width // 2, out.height // 2)), (180, 83, 9))
+        self.assertIs(source, target_photo(source, None))
+        self.assertIs(source, target_photo(source, Image.new("L", source.size)))
+
+    def test_portrait_and_atlas_have_clean_transparency(self):
+        sprite = portrait_image(render_fixture(background="#e3417e"))
+        self.assertEqual(sprite.size, (640, 640))
+        self.assertEqual(sprite.getbbox()[3], 595)
+        self.assertEqual(sprite.getpixel((0, 0))[3], 0)
+        frames = atlas_tiles(render_fixture(4))
+        self.assertEqual(len(frames), 16)
+        self.assertNotEqual(frames[0].tobytes(), frames[-1].tobytes())
+        with self.assertRaisesRegex(GenerationError, "第 8 格"):
+            atlas_tiles(render_fixture(4, missing=7))
+
+    def test_input_validation_rejects_mislabeled_format(self):
+        path = self.home / "not-a-png.png"
+        Image.new("RGB", (200, 200)).save(path, "GIF")
+        with self.assertRaisesRegex(ValueError, "JPG"):
+            load_photo(path)
+        Image.new("RGB", (100, 200)).save(path, "PNG")
+        with self.assertRaisesRegex(ValueError, "128"):
+            load_photo(path)
+
+    def test_version_workflow_and_exact_motion_counts(self):
+        self.project.source.write_bytes(render_fixture())
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            first = make_portrait(self.project, self.config, "保留围巾", None, self.cancelled)
+            next_version = make_portrait(self.project, self.config, "保留嘴角微笑", first, self.cancelled)
+        self.assertIn("围巾", api.call_args_list[0].args[1])
+        self.assertEqual(len(api.call_args.args[2]), 4)
+        self.project.data.update(portraits=[first, next_version], approved=first)
+        self.project.save()
+        for key, sheets in (("idle_stand", 3), ("jump", 1)):
+            motion = MOTION_BY_KEY[key]
+            with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+                version = make_motion(self.project, first, motion, self.config, "动作轻一点", lambda _: None, self.cancelled)
+            self.assertEqual(api.call_count, sheets)
+            self.assertIn("轻一点", api.call_args.args[1])
+            self.project.select_motion(key, version)
+            frames = self.project.motion_paths(key)
+            self.assertEqual(len(frames), motion.count)
+            self.assertEqual(frames[-1].name, f"f{motion.count:02}.png")
+            self.assertEqual(len({hashlib.sha256(f.read_bytes()).digest() for f in frames[:16]}), 16)
+        self.project.data["approved"] = next_version
+        self.project.save()
+        reloaded = self.library.lookup(self.project.id)
+        self.assertEqual(reloaded.approved, next_version)
+        self.assertEqual(reloaded.motion_paths("jump"), [])
+        self.assertEqual(reloaded.portraits(), [next_version, first])
+        reloaded.data["approved"] = first
+        self.assertEqual(len(reloaded.motion_paths("jump")), 16)
+
+    def test_cancelled_and_incomplete_motion_is_not_published(self):
+        self.project.source.write_bytes(render_fixture())
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
+            version = make_portrait(self.project, self.config, "", None, self.cancelled)
+        self.project.data["approved"] = version
+        self.project.save()
+        motion = MOTION_BY_KEY["idle_stand"]
+        stop = self.cancelled
+        def cancel(*_):
+            stop.set()
+            return render_fixture(4)
+        with patch("portrait_pet.workflow.generate", side_effect=cancel), self.assertRaises(Stopped):
+            make_motion(self.project, version, motion, self.config, "", lambda _: None, stop)
+        self.assertEqual(self.project.motion_versions(motion.key), [])
+        self.assertEqual(list(self.project.assets_for(version, motion.key).iterdir()), [])
+
+    def test_reference_assets_match_catalog(self):
+        from portrait_pet.catalog import ASSETS
+        import json
+        geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
+        self.assertEqual(len(MOTIONS), 15)
+        self.assertEqual(sum(m.count for m in MOTIONS), 304)
+        for motion in MOTIONS:
+            self.assertEqual(len(geometry[motion.key]), motion.count)
+            for i in range(1, motion.count // 16 + 1):
+                self.assertTrue((ASSETS / "poses" / f"{motion.key}-{i}.jpg").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
