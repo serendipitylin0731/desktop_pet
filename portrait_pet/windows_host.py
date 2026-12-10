@@ -8,12 +8,13 @@ from .store import data_directory
 
 def launch_from_wsl():
     workspace = Path(__file__).resolve().parents[1]
-    for folder in (".venv-win", ".venv"):
-        python = workspace / folder / "Scripts" / "pythonw.exe"
+    external_env = workspace.with_name(workspace.name + ".local") / "venv-win"
+    for folder in (external_env, workspace / ".venv-win", workspace / ".venv"):
+        python = folder / "Scripts" / "pythonw.exe"
         if python.is_file():
             break
     else:
-        print("请先按 README「在当前工作区启动」配置 Windows Python 环境 .venv-win。", file=sys.stderr)
+        print(f"请按 README「在当前工作区启动」配置 Windows Python 环境：{external_env}", file=sys.stderr)
         return 1
 
     # The host process opens the same library as the original Linux workbench.

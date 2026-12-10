@@ -11,10 +11,13 @@ from portrait_pet import windows_host
 class WindowsHostTest(unittest.TestCase):
     def test_launch_routes_workspace_and_existing_library_to_windows(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            python = root / ".venv-win/Scripts/pythonw.exe"
+            root = Path(directory) / "checkout"
+            python = root.with_name("checkout.local") / "venv-win/Scripts/pythonw.exe"
             python.parent.mkdir(parents=True)
             python.touch()
+            legacy = root / ".venv-win/Scripts/pythonw.exe"
+            legacy.parent.mkdir(parents=True)
+            legacy.touch()
             library = root / "桌宠 素材"
             env = {"YINGPET_DATA_DIR": str(library), "DOUBAO_API": "fixture",
                    "WSLENV": "EXAMPLE/u:YINGPET_DATA_DIR/u:DOUBAO_API/w", "QT_QPA_PLATFORM": "wayland"}

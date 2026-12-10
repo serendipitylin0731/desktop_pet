@@ -1,6 +1,10 @@
 ﻿#define Product "宠映工坊"
 #define Version "1.1.1"
 #define Exe "YingPetStudio.exe"
+#define ExternalRoot ExtractFileDir(RemoveBackslashUnlessRoot(SourcePath)) + ".local"
+#ifndef BundleDir
+  #define BundleDir ExternalRoot + "\bundle\YingPetStudio"
+#endif
 
 [Setup]
 AppId={{BD16B271-E7A8-4950-A9E0-0E11BE3F71AD}
@@ -14,7 +18,7 @@ PrivilegesRequired=lowest
 MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\dist
+OutputDir={#ExternalRoot}\releases
 OutputBaseFilename=YingPetStudio-Setup-{#Version}-x64
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#Exe}
@@ -40,7 +44,7 @@ Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:Additio
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\YingPetStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: files; Name: "{autoprograms}\映宠工坊.lnk"; Check: IsStudioShortcut('{autoprograms}\映宠工坊.lnk')
