@@ -14,6 +14,10 @@ for name in ("PySide6-Essentials", "shiboken6", "Pillow", "numpy", "scipy", "pyi
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():
     license_files.append((str(python_license), "licenses/Python"))
+windows_package = distribution("pywin32")
+for path in windows_package.files or ():
+    if path.name.lower() == "license.txt":
+        license_files.append((str(windows_package.locate_file(path)), f"licenses/pywin32/{path.parent.as_posix()}"))
 
 analysis = Analysis(
     [str(root / "main.py")],
@@ -22,7 +26,8 @@ analysis = Analysis(
            (str(root / "portrait_pet" / "style.qss"), "portrait_pet"),
            (str(root / "THIRD_PARTY.md"), "licenses"),
            (str(root / "installer" / "licenses"), "licenses/Qt"), *license_files],
-    excludes=["tkinter", "matplotlib", "pytest"],
+    # The installed program receives its shell identity from the Inno shortcut.
+    excludes=["tkinter", "matplotlib", "pytest", "win32com", "pythoncom"],
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True, name="YingPetStudio", console=False,

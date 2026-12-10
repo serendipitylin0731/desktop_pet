@@ -1,12 +1,13 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QThread
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QScrollArea,
                                QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+from . import APP_NAME
 from .catalog import ASSETS, MOTION_BY_KEY
 from .chrome import TitleBar
 from .credentials import encrypted_key, load_key
@@ -38,7 +39,8 @@ class Studio(QMainWindow):
         provider = environment_config()
         self.provider = Provider(load_key(library.settings.get("api_key")) or provider.key,
                                  library.settings.get("model") or provider.model)
-        self.setWindowTitle("映宠工坊")
+        self.photo_directory = QStandardPaths.writableLocation(QStandardPaths.PicturesLocation)
+        self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
         self.setWindowFlag(Qt.FramelessWindowHint)
         screen = QApplication.primaryScreen().availableGeometry()
@@ -271,8 +273,10 @@ class Studio(QMainWindow):
         dialog.exec()
 
     def choose_photo(self):
-        path, _ = QFileDialog.getOpenFileName(self, "导入半身或全身照片", "", "照片 (*.jpg *.jpeg *.png *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, "导入半身或全身照片", self.photo_directory,
+                                              "照片 (*.jpg *.jpeg *.png *.webp)")
         if path:
+            self.photo_directory = str(Path(path).parent)
             self.load_photo(path)
 
     def load_photo(self, path):

@@ -1,4 +1,4 @@
-# 映宠工坊
+# 宠映工坊
 
 从真人半身或全身照片制作三头身 Q 版桌宠。工作台使用火山方舟 Seedream 生成立绘、动作和换装图片，桌宠逐帧播放透明 PNG。
 
@@ -16,7 +16,7 @@
 
 ### 2. 导入照片，选用立绘
 
-在「照片与立绘」导入半身或全身照。支持 JPG、PNG、WebP，单张最多 20 MB，最短边至少 128 px，总像素不超过 3600 万。多人照可以开启「涂抹选人」，用鼠标涂亮目标的脸、衣服和可见的手脚。半身照会按人物的穿着补全下装。
+点击「照片与立绘」里的「导入照片」，在 Windows 资源管理器的文件选择窗口中选择半身或全身照。支持 JPG、PNG、WebP，单张最多 20 MB，最短边至少 128 px，总像素不超过 3600 万。多人照可以开启「涂抹选人」，用鼠标涂亮目标的脸、衣服和可见的手脚。半身照会按人物的穿着补全下装。
 
 ![合成双人照片中选中的人物与生成的黄色外套 Q 版立绘](docs/previews/portrait.png)
 
@@ -60,26 +60,27 @@
 - 左键拖动，单击播放随机动作，右键选择动作、服装、姿势、大小、透明度、窗口穿透或退出。
 - 桌宠动作每帧 90 毫秒。随机动作间隔为 18–40 秒。生成坐姿待机后解锁站坐切换，自动切换间隔为 90–180 秒。
 - 默认画布为 240 px，支持 50%、75%、100%、125%、150%、200% 缩放。透明度可选 30%、50%、60%、70%、80%、90%、100%。
-- 工作台使用应用 logo。通知区域默认使用桌宠的站立首帧，也可在「放到桌面」选择自己的图标。双击托盘图标可以恢复窗口穿透后的交互。
+- 工作台使用应用 logo。通知区域默认使用桌宠的站立首帧，也可在「放到桌面」选择自己的图标。双击托盘图标可以恢复窗口穿透后的交互。[查看 Windows 任务栏效果](docs/previews/taskbar.png)
 - 「保存为默认启动项」保存位置、大小、透明度和窗口穿透。Windows 安装向导可勾选「登录 Windows 后自动启动桌宠」。启用后登录 Windows 会恢复上次部署的桌宠，工作台最小化。
 
 ## 在当前工作区启动
 
-WSL2 配有 WSLg 时，在仓库根目录运行以下命令。已有虚拟环境只需执行最后一行。
+在 WSL 中进入仓库根目录，运行：
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python main.py
+python3 main.py
 ```
 
-WSL 数据默认位于 `~/.local/share/YingPetStudio`。在未提供系统托盘的 WSLg 会话中，可从工作台的「放到桌面」调整穿透开关，或从首页收起桌宠。首次启动会写入当前用户的桌面入口。若 WSLg 只扫描系统应用目录，可在当前发行版中注册一次，使 Windows 开始菜单和任务栏能找到对应图标。
+WSL 启动器会调用 Windows Python 加载当前工作区的代码。窗口使用 Windows 原生任务栏、系统箭头光标和资源管理器文件选择器。已有桌宠继续保存在 `~/.local/share/YingPetStudio`，也支持原来的 `YINGPET_DATA_DIR`。
+
+首次配置时，需要 Windows 已安装 64 位 Python 3.10–3.13，并启用 WSL 的 Windows 程序互操作。以下以 Python 3.10 为例。在 WSL 的仓库根目录执行一次，可将 `-3.10` 换为已安装的支持版本。
 
 ```bash
-sudo install -m 0644 ~/.local/share/applications/yingpet-studio.desktop /usr/share/applications/yingpet-studio.desktop
+py.exe -3.10 -m venv "$(wslpath -w "$PWD/.venv-win")"
+.venv-win/Scripts/python.exe -m pip install --no-cache-dir -r "$(wslpath -w "$PWD/requirements.txt")"
 ```
 
-Windows 原生运行与打包需要 64 位 Windows、Python 3.10–3.13 和 Inno Setup 7。安装包用户无需另装 Python。
+直接从 Windows 运行源码需要 64 位 Windows 和 Python 3.10–3.13。构建安装包另需 Inno Setup 7。安装包用户无需另装 Python。
 
 ```powershell
 python -m venv .venv
@@ -88,6 +89,6 @@ python -m venv .venv
 powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-构建脚本先执行自动化测试，再生成 `dist/YingPetStudio-Setup-1.1.0-x64.exe`。可通过 `-InnoCompiler` 指定 `ISCC.exe`。源码运行支持 `.env` 或环境变量中的 `ARK_API_KEY`、`DOUBAO_API` 和 `DOUBAO_MODEL`。安装包可在工作台配置密钥，或通过环境变量提供。`.env` 和 `images/` 均不参与构建。
+构建脚本先执行自动化测试，再生成 `dist/YingPetStudio-Setup-1.1.1-x64.exe`。可通过 `-InnoCompiler` 指定 `ISCC.exe`。源码运行支持 `.env` 或环境变量中的 `ARK_API_KEY`、`DOUBAO_API` 和 `DOUBAO_MODEL`。安装包可在工作台配置密钥，或通过环境变量提供。`.env` 和 `images/` 均不参与构建。
 
 测试和预览使用独立合成角色。自动化测试覆盖人物选择、透明边缘、帧数、版本切换、生成取消、换装首尾衔接、首页部署、旧桌宠兼容和桌面控制。[火山方舟图片生成 API](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh)

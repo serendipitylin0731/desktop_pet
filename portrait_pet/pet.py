@@ -5,6 +5,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
+from . import APP_NAME
 from .catalog import (ACTION_INTERVAL, ASSETS, BASE_SIZE, FRAME_MS, MOTIONS,
                       OPACITY_OPTIONS, SCALE_OPTIONS, SWITCH_INTERVAL, TRANSFORM_FRAME_MS)
 from .store import ORIGINAL_OUTFIT
@@ -44,7 +45,7 @@ class DesktopPet(QWidget):
         self.tray_menu.aboutToShow.connect(lambda: self.populate_menu(self.tray_menu))
         self.tray.setContextMenu(self.tray_menu)
         self.tray.activated.connect(self.tray_activated)
-        self.tray.setToolTip("映宠工坊")
+        self.tray.setToolTip(APP_NAME)
         self.frame_timer = QTimer(self)
         self.frame_timer.setInterval(FRAME_MS)
         self.frame_timer.setTimerType(Qt.PreciseTimer)
@@ -74,7 +75,7 @@ class DesktopPet(QWidget):
             self.move(saved if visible else fallback)
         self.use_outfit(outfit)
         self.tray.show()
-        self.tray.setToolTip(f"映宠 · {project.name}")
+        self.tray.setToolTip(f"{APP_NAME} · {project.name}")
         self.show()
         self.changed.emit()
         return True

@@ -2,6 +2,7 @@ from PySide6.QtCore import QPointF, Qt, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
+from . import APP_NAME
 from .catalog import ASSETS
 from .widgets import horizontal, label
 
@@ -50,7 +51,7 @@ class TitleBar(QWidget):
         logo.setDevicePixelRatio(ratio)
         mark.setPixmap(logo)
         mark.setAttribute(Qt.WA_TransparentForMouseEvents)
-        name = label("映宠工坊", "windowBrand")
+        name = label(APP_NAME, "windowBrand")
         name.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.location = label("", "windowLocation")
         self.location.setAttribute(Qt.WA_TransparentForMouseEvents)

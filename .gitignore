@@ -2,6 +2,7 @@
 .env.*
 /images/
 /.venv/
+/.venv-win
 /build/
 /dist/
 /__pycache__/

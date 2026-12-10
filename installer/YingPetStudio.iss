@@ -1,5 +1,5 @@
-﻿#define Product "映宠工坊"
-#define Version "1.1.0"
+﻿#define Product "宠映工坊"
+#define Version "1.1.1"
 #define Exe "YingPetStudio.exe"
 
 [Setup]
@@ -42,6 +42,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\dist\YingPetStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{autoprograms}\映宠工坊.lnk"; Check: IsStudioShortcut('{autoprograms}\映宠工坊.lnk')
+Type: files; Name: "{autodesktop}\映宠工坊.lnk"; Check: IsStudioShortcut('{autodesktop}\映宠工坊.lnk')
+
 [Icons]
 Name: "{autoprograms}\{#Product}"; Filename: "{app}\{#Exe}"; AppUserModelID: "YingPetStudio.App"
 Name: "{autodesktop}\{#Product}"; Filename: "{app}\{#Exe}"; AppUserModelID: "YingPetStudio.App"; Tasks: desktopicon
@@ -52,3 +56,21 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,{#Product}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsStudioShortcut(const Path: String): Boolean;
+var
+  LinkPath: String;
+  Shell, Link: Variant;
+begin
+  Result := False;
+  LinkPath := ExpandConstant(Path);
+  if not FileExists(LinkPath) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(LinkPath);
+    Result := CompareText(Link.TargetPath, ExpandConstant('{app}\{#Exe}')) = 0;
+  except
+    Log('Could not read shortcut target: ' + LinkPath);
+  end;
+end;
