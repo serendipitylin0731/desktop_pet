@@ -2,12 +2,22 @@ import json
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 from uuid import uuid4
 
-from .catalog import MOTION_BY_KEY
+from .catalog import MOTION_BY_KEY, TRANSFORM_COUNT
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
+ORIGINAL_OUTFIT = "original"
+
+
+@dataclass(frozen=True)
+class Outfit:
+    id: str
+    name: str
+    sprite: str | None
 
 
 def data_directory():
@@ -45,6 +55,7 @@ class Project:
         self.folder = folder
         self.meta = folder / "project.json"
         self.data = read_json(self.meta)
+        self._write_guard = RLock()
 
     @property
     def id(self):
@@ -86,40 +97,114 @@ class Project:
                 if valid_id(p) and self.portrait(p).is_file()]
 
     def save(self):
-        write_json(self.meta, self.data)
+        with self._write_guard:
+            write_json(self.meta, self.data)
+
+    def outfit_versions(self, outfit_id):
+        entry = self.data.get("outfits", {}).get(outfit_id, {})
+        versions = entry.get("variants", {}).get(self.approved, [])
+        return [version for version in reversed(versions) if valid_id(version) and self.portrait(version).is_file()]
+
+    def outfit(self, outfit_id):
+        if outfit_id == ORIGINAL_OUTFIT:
+            return Outfit(ORIGINAL_OUTFIT, "原始服装", self.approved)
+        entry = self.data.get("outfits", {}).get(outfit_id)
+        if entry is None:
+            return None
+        versions = self.outfit_versions(outfit_id)
+        selected = entry.get("selected", {}).get(self.approved)
+        sprite = selected if selected in versions else next(iter(versions), None)
+        return Outfit(outfit_id, entry["name"], sprite)
+
+    def outfits(self):
+        return [self.outfit(ORIGINAL_OUTFIT), *(self.outfit(key) for key in self.data.get("outfits", {}))]
+
+    def create_outfit(self, name):
+        outfit_id = uuid4().hex
+        with self._write_guard:
+            self.data.setdefault("outfits", {})[outfit_id] = {"name": name}
+            self.save()
+        return outfit_id
+
+    def add_outfit_version(self, outfit_id, base, version):
+        if base != self.approved or not self.portrait(version).is_file():
+            raise ValueError("人物立绘已变更，请重新生成这套服装。")
+        with self._write_guard:
+            entry = self.data["outfits"][outfit_id]
+            entry.setdefault("variants", {}).setdefault(base, []).append(version)
+            self.select_outfit_version(outfit_id, version)
+
+    def select_outfit_version(self, outfit_id, version):
+        if version not in self.outfit_versions(outfit_id):
+            raise ValueError("这套服装的立绘版本不可用。")
+        with self._write_guard:
+            self.data["outfits"][outfit_id].setdefault("selected", {})[self.approved] = version
+            self.save()
+
+    def desktop_outfit(self):
+        outfit = self.outfit(self.data.get("desktop_outfit"))
+        return outfit if outfit and outfit.sprite else self.outfit(ORIGINAL_OUTFIT)
+
+    def set_desktop_outfit(self, outfit_id):
+        outfit = self.outfit(outfit_id)
+        if not outfit or not outfit.sprite:
+            raise ValueError("请先生成这套服装。")
+        with self._write_guard:
+            self.data["desktop_outfit"] = outfit_id
+            self.save()
 
     def assets_for(self, portrait, action):
         if not valid_id(portrait) or action not in MOTION_BY_KEY:
             raise ValueError("动作或立绘版本无效。")
         return self.folder / "motions" / portrait / action
 
-    def motion_versions(self, action):
-        if not self.approved:
+    def motion_versions(self, action, sprite=None):
+        sprite = sprite or self.approved
+        if not sprite:
             return []
-        folder = self.assets_for(self.approved, action)
+        folder = self.assets_for(sprite, action)
         if not folder.is_dir():
             return []
         versions = [x for x in folder.iterdir() if valid_id(x.name) and (x / "generation.json").is_file()]
         return sorted(versions, key=lambda x: (x / "generation.json").stat().st_mtime_ns, reverse=True)
 
-    def motion_paths(self, action):
-        if not self.approved:
+    def motion_paths(self, action, sprite=None):
+        sprite = sprite or self.approved
+        if not sprite:
             return []
-        folder = self.assets_for(self.approved, action)
-        active = self.data.get("motion_versions", {}).get(self.approved, {}).get(action)
+        folder = self.assets_for(sprite, action)
+        active = self.data.get("motion_versions", {}).get(sprite, {}).get(action)
         if not valid_id(active):
             return []
         paths = [folder / active / f"f{i:02}.png" for i in range(1, MOTION_BY_KEY[action].count + 1)]
         return paths if all(path.is_file() for path in paths) else []
 
-    def select_motion(self, action, version):
-        if not self.approved or not valid_id(version):
+    def select_motion(self, action, version, sprite=None):
+        sprite = sprite or self.approved
+        if not sprite or not valid_id(version):
             raise ValueError("请先选用立绘和动作版本。")
-        target = self.assets_for(self.approved, action) / version
+        target = self.assets_for(sprite, action) / version
         if not (target / "generation.json").is_file():
             raise ValueError("该动作尚未生成完成。")
-        self.data.setdefault("motion_versions", {}).setdefault(self.approved, {})[action] = version
-        self.save()
+        with self._write_guard:
+            self.data.setdefault("motion_versions", {}).setdefault(sprite, {})[action] = version
+            self.save()
+
+    def transform_dir(self, source, target):
+        if not valid_id(source) or not valid_id(target) or source == target:
+            raise ValueError("请选择两套不同且已生成的服装。")
+        return self.folder / "transforms" / source / target
+
+    def transform_paths(self, source, target, *, allow_reverse=False):
+        if not source or not target or source == target:
+            return []
+        folder = self.transform_dir(source, target)
+        version = read_json(folder / "active.json").get("version")
+        if valid_id(version):
+            paths = [folder / version / f"f{i:02}.png" for i in range(1, TRANSFORM_COUNT + 1)]
+            if all(path.is_file() for path in paths):
+                return paths
+        return list(reversed(self.transform_paths(target, source))) if allow_reverse else []
 
 
 class Library:
@@ -129,21 +214,26 @@ class Library:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = folder / "settings.json"
         self.settings = read_json(self.settings_path)
+        self._projects = {}
 
     def projects(self):
-        projects = [Project(x) for x in self.projects_dir.iterdir() if valid_id(x.name) and x.is_dir()]
-        return sorted((p for p in projects if p.data), key=lambda p: p.data.get("name", "").casefold())
+        projects = [self.lookup(x.name) for x in self.projects_dir.iterdir() if x.is_dir()]
+        return sorted((p for p in projects if p is not None), key=lambda p: p.name.casefold())
 
     def create(self, name):
         project = Project(self.projects_dir / uuid4().hex)
         project.data = {"name": name, "portraits": [], "approved": None}
         project.save()
+        self._projects[project.id] = project
         return project
 
     def lookup(self, project_id):
         if valid_id(project_id):
+            if project_id in self._projects:
+                return self._projects[project_id]
             project = Project(self.projects_dir / project_id)
             if project.data:
+                self._projects[project_id] = project
                 return project
         return None
 

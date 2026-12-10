@@ -57,6 +57,40 @@ def motion_pose(key, index, count):
                 "kl": (106, 179), "kr": (149, 179), "fl": (115, 205), "fr": (141, 205)}
         return pose_at([(0, STAND), (0.18, SQUAT), (0.44, shift(lift, 0, -34)), (0.60, shift(lift, 0, -24)),
                         (0.80, SQUAT), (1, STAND)], t), "open" if 0.30 < t < 0.72 else expression
+    if key in ("wave", "sit_wave"):
+        head_y = base["head"][1]
+        raised = {**base, "er": (168, head_y + 38), "hr": (172, head_y - 4)}
+        outer = {**raised, "hr": (190, head_y + 9)}
+        return pose_at([(0, base), (0.26, raised), (0.40, outer), (0.54, raised),
+                        (0.68, outer), (0.79, raised), (1, base)], t), expression
+    if key == "stretch":
+        changed = {**base, "el": (88, 74), "er": (168, 74), "hl": (94, 25), "hr": (162, 25)}
+        expression = "blink" if 0.26 < t < 0.78 else expression
+    elif key == "cheer":
+        lifted = shift(base, 0, -5)
+        changed = {**lifted, "el": (83, 89), "er": (173, 89), "hl": (80, 56), "hr": (176, 56)}
+        expression = "open" if 0.25 < t < 0.78 else expression
+    elif key == "surprised":
+        changed = {**base, "el": (99, 118), "er": (157, 118), "hl": (104, 81), "hr": (152, 81)}
+        expression = "open" if 0.25 < t < 0.72 else expression
+    elif key == "turn":
+        changed = {joint: (126 + (x - 128) * 0.55 + (10 if joint == "head" else 0), y)
+                   for joint, (x, y) in base.items()}
+        expression = "side" if 0.28 < t < 0.76 else expression
+    elif key == "sit_clap":
+        apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (104, 153), "hr": (152, 153)}
+        touch = {**apart, "hl": (124, 153), "hr": (131, 153)}
+        return pose_at([(0, base), (0.26, apart), (0.40, touch), (0.54, apart),
+                        (0.68, touch), (0.79, apart), (1, base)], t), expression
+    elif key == "sit_chin":
+        changed = {**base, "head": (139, 119), "neck": (136, 146),
+                   "er": (148, 184), "hr": (153, 145)}
+    else:
+        return original_pose(key, base, t, expression)
+    return pose_at([(0, base), (0.39, changed), (0.64, changed), (1, base)], t), expression
+
+
+def original_pose(key, base, t, expression):
     if key.endswith("nod") or key == "sit_doze":
         delta = 9 if key.endswith("nod") else 17
         changed = shift(base, 3, delta, ("head",))
@@ -103,7 +137,7 @@ def figure(pose, expression, head_radius=35):
         oval(pose[f"h{i}"], 8, 8, face, edge)
     x, y = pose["head"]
     oval((x, y), 33, head_radius, face, edge)
-    for offset in (-13, 13):
+    for offset in ((5, 22) if expression == "side" else (-13, 13)):
         if expression == "blink":
             draw.arc((x + offset - 5, y + 1, x + offset + 5, y + 9), 195, 345, fill=edge, width=3)
         else:
@@ -120,6 +154,20 @@ def figure(pose, expression, head_radius=35):
     return out
 
 
+def transform_guide():
+    atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
+    for index in range(16):
+        figure_layer = figure(STAND, "neutral", head_radius=31)
+        draw = ImageDraw.Draw(figure_layer)
+        if index >= 8:
+            draw.rounded_rectangle((111, 108, 145, 155), 6, fill="#7f99a6")
+        if 2 <= index <= 13:
+            y = 221 - (index - 2) * 10
+            draw.arc((80, y - 11, 176, y + 11), 0, 345, "#f4d3a0", 7)
+        atlas.paste(figure_layer, (index % 4 * CELL, index // 4 * CELL), figure_layer)
+    atlas.save(ASSETS / "poses" / "wardrobe.jpg", quality=89, subsampling=0, optimize=True)
+
+
 def main():
     assets = ASSETS / "poses"
     assets.mkdir(exist_ok=True)
@@ -127,6 +175,7 @@ def main():
     portrait_guide = Image.new("RGB", mannequin.size, "#f5f0e9")
     portrait_guide.paste(mannequin, mask=mannequin.getchannel("A"))
     portrait_guide.resize((448, 448), Image.Resampling.LANCZOS).save(ASSETS / "proportion.png", optimize=True)
+    transform_guide()
     geometry = {}
     for motion in MOTIONS:
         geometry[motion.key] = []

@@ -1,21 +1,27 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSignalBlocker, QThread
+from PySide6.QtCore import QEvent, Qt, QThread
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QScrollArea,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS, MOTION_BY_KEY
+from .chrome import TitleBar
 from .credentials import encrypted_key, load_key
+from .home import HomePage
 from .imaging import load_photo, save_png
 from .pages import DesktopPage, MotionPage, PortraitPage
 from .seedream import DEFAULT_MODELS, Provider, environment_config
-from .store import read_json
-from .widgets import Artboard, button, horizontal, label
+from .store import ORIGINAL_OUTFIT
+from .wardrobe import WardrobePage
+from .widgets import Artboard, button, combo, horizontal, label
 from .worker import Worker
-from .workflow import make_motion, make_portrait
+from .workflow import make_motion, make_outfit, make_portrait, make_transform
+
+
+STAGES = ("照片与立绘", "动作帧", "衣柜", "放到桌面")
 
 
 class Studio(QMainWindow):
@@ -27,22 +33,20 @@ class Studio(QMainWindow):
         self.worker = None
         self.callback = None
         self.exit_pending = False
-        self.project = library.lookup(library.settings.get("selected_project"))
-        if self.project is None:
-            projects = library.projects()
-            self.project = projects[0] if projects else library.create("我的桌宠")
-            library.set("selected_project", self.project.id)
+        self.project = None
+        self.console = None
         provider = environment_config()
         self.provider = Provider(load_key(library.settings.get("api_key")) or provider.key,
                                  library.settings.get("model") or provider.model)
         self.setWindowTitle("映宠工坊")
         self.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
-        self.resize(1280, 875)
-        self.setMinimumSize(1000, 690)
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.setMinimumSize(min(1020, screen.width()), min(690, screen.height()))
+        self.resize(min(1320, screen.width()), min(910, screen.height()))
         self.build()
-        self.refresh_projects()
-        self.set_project(self.project)
-        self.set_stage(0)
+        self.pet.changed.connect(self.pet_changed)
+        self.show_home()
 
     @property
     def busy(self):
@@ -52,33 +56,54 @@ class Studio(QMainWindow):
         wid = QWidget()
         wid.setObjectName("studio")
         self.setCentralWidget(wid)
+        layout = QVBoxLayout(wid)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.chrome = TitleBar(self)
+        layout.addWidget(self.chrome)
+        self.views = QStackedWidget()
+        self.home = HomePage(self)
+        self.views.addWidget(self.home)
+        layout.addWidget(self.views, 1)
+        footer = QFrame()
+        footer.setObjectName("appFooter")
+        footer_layout = horizontal(spacing=9)
+        footer_layout.setContentsMargins(20, 5, 8, 5)
+        self.status_text = label("", "footer", wrap=True)
+        self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.status_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.cancel = button("停止生成", self.cancel_job, "quiet")
+        self.cancel.hide()
+        footer_layout.addWidget(self.status_text, 1)
+        footer_layout.addWidget(self.cancel)
+        self.grip = QSizeGrip(self)
+        footer_layout.addWidget(self.grip, 0, Qt.AlignRight | Qt.AlignBottom)
+        footer.setLayout(footer_layout)
+        layout.addWidget(footer)
+
+    def build_console(self):
+        self.console = QWidget()
+        self.views.addWidget(self.console)
         shell = horizontal(spacing=0)
         shell.setContentsMargins(0, 0, 0, 0)
-        wid.setLayout(shell)
+        self.console.setLayout(shell)
         rail = QWidget()
         rail.setObjectName("rail")
-        rail.setFixedWidth(204)
+        rail.setFixedWidth(213)
         navigation = QVBoxLayout(rail)
-        navigation.setContentsMargins(16, 24, 16, 16)
-        navigation.setSpacing(12)
-        mark = QLabel()
-        mark.setPixmap(QPixmap(str(ASSETS / "logo.png")).scaled(43, 43, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        name = QWidget()
-        name_layout = QVBoxLayout(name)
-        name_layout.setContentsMargins(0, 0, 0, 0)
-        name_layout.setSpacing(0)
-        name_layout.addWidget(label("映宠工坊", "brand"))
-        name_layout.addWidget(label("桌宠制作工作台", "brandSub"))
-        navigation.addLayout(horizontal(mark, name, None, spacing=8))
-        navigation.addSpacing(9)
+        navigation.setContentsMargins(14, 20, 14, 16)
+        navigation.setSpacing(10)
+        self.back = button("‹  所有桌宠", self.show_home, "nav")
+        navigation.addWidget(self.back)
         divider = QFrame()
         divider.setObjectName("divider")
         divider.setFixedHeight(1)
         navigation.addWidget(divider)
-        navigation.addWidget(label("制作流程", "section"))
+        self.pet_name = label("", "consoleName", wrap=True)
+        navigation.addWidget(self.pet_name)
         self.nav = QButtonGroup(self)
-        for index, title in enumerate(("照片与立绘", "动作帧", "放到桌面")):
-            item = button(f"{index + 1:02}   {title}", style="nav")
+        for index, title in enumerate(STAGES):
+            item = button(title, style="nav")
             item.setCheckable(True)
             self.nav.addButton(item, index)
             navigation.addWidget(item)
@@ -91,20 +116,15 @@ class Studio(QMainWindow):
         shell.addWidget(rail)
         main = QWidget()
         content = QVBoxLayout(main)
-        content.setContentsMargins(26, 15, 26, 14)
-        content.setSpacing(11)
-        self.projects = QComboBox()
-        self.projects.setAccessibleName("当前项目")
-        self.projects.setMinimumWidth(190)
-        self.projects.currentIndexChanged.connect(self.swap_project)
-        self.new = button("新建项目", self.new_project)
-        content.addLayout(horizontal(label("项目", "section"), self.projects, self.new, None))
+        content.setContentsMargins(24, 19, 22, 12)
+        content.setSpacing(9)
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.portrait_page = PortraitPage(self)
         self.motion_page = MotionPage(self)
+        self.wardrobe_page = WardrobePage(self)
         self.desktop_page = DesktopPage(self)
-        for stage in (self.portrait_page, self.motion_page, self.desktop_page):
+        for stage in (self.portrait_page, self.motion_page, self.wardrobe_page, self.desktop_page):
             scroll = QScrollArea()
             scroll.setFrameShape(QFrame.NoFrame)
             scroll.setWidgetResizable(True)
@@ -112,58 +132,67 @@ class Studio(QMainWindow):
             scroll.setWidget(stage)
             self.stack.addWidget(scroll)
         content.addWidget(self.stack, 1)
-        footer = QFrame()
-        footer.setObjectName("statusBar")
-        footer_layout = horizontal(spacing=8)
-        footer_layout.setContentsMargins(10, 4, 5, 4)
-        self.status_text = label("", "footer", wrap=True)
-        self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.status_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.cancel = button("停止生成", self.cancel_job, "quiet")
-        self.cancel.hide()
-        footer_layout.addWidget(self.status_text, 1)
-        footer_layout.addWidget(self.cancel)
-        footer.setLayout(footer_layout)
-        content.addWidget(footer)
         shell.addWidget(main, 1)
         self.update_provider_label()
 
-    def refresh_projects(self):
-        with QSignalBlocker(self.projects):
-            self.projects.clear()
-            for p in self.library.projects():
-                self.projects.addItem(p.name, p.id)
-            self.projects.setCurrentIndex(self.projects.findData(self.project.id))
+    def show_home(self):
+        if self.busy:
+            return
+        if self.console:
+            self.motion_page.pause()
+            self.wardrobe_page.pause()
+        self.views.setCurrentWidget(self.home)
+        self.chrome.set_location("")
+        self.home.refresh()
+        self.status("选择桌宠进入控制台。" if self.library.projects() else "添加桌宠后可以导入照片。")
 
     def new_project(self):
-        name, accepted = QInputDialog.getText(self, "新建项目", "项目名称")
+        name, accepted = QInputDialog.getText(self, "添加桌宠", "桌宠名字")
         if accepted and (name := name.strip()):
-            self.set_project(self.library.create(name[:42]))
-            self.refresh_projects()
-            self.set_stage(0)
+            self.enter_project(self.library.create(name[:42]))
 
-    def swap_project(self):
-        project = self.library.lookup(self.projects.currentData())
-        if project is not None:
-            self.set_project(project)
-
-    def set_project(self, project):
+    def enter_project(self, project):
+        if self.busy:
+            return
+        same_project = self.console and self.project is project
         self.project = project
-        self.library.set("selected_project", project.id)
-        self.portrait_page.set_project()
-        self.motion_page.set_project()
+        if not self.console:
+            self.build_console()
+        self.pet_name.setText(project.name)
+        self.chrome.set_location(project.name)
+        self.views.setCurrentWidget(self.console)
+        if not same_project:
+            self.portrait_page.set_project()
+            self.motion_page.set_project()
+            self.wardrobe_page.set_project()
         self.desktop_page.sync_settings()
         self.desktop_page.refresh()
-        self.status("可以导入半身或全身照片。" if not project.source.is_file() else "已载入项目。")
+        if not same_project:
+            self.set_stage(0)
+        self.status("可以导入半身或全身照片。" if not project.source.is_file() else "已载入桌宠。")
 
     def set_stage(self, index):
         self.nav.button(index).setChecked(True)
         self.stack.setCurrentIndex(index)
         if index != 1:
             self.motion_page.pause()
-        if index == 2:
+        if index != 2:
+            self.wardrobe_page.pause()
+        if index == 3:
             self.desktop_page.sync_settings()
             self.desktop_page.refresh()
+
+    def pet_changed(self):
+        self.home.refresh()
+        if self.console:
+            self.desktop_page.refresh()
+            self.wardrobe_page.refresh_controls()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "chrome"):
+            self.chrome.sync_state()
+            self.grip.setVisible(not self.isMaximized())
 
     def status(self, message, error=False):
         self.status_text.setObjectName("message" if error else "footer")
@@ -173,6 +202,8 @@ class Studio(QMainWindow):
         style.polish(self.status_text)
 
     def update_provider_label(self):
+        if not self.console:
+            return
         names = dict(DEFAULT_MODELS)
         text = names.get(self.provider.model, self.provider.model)
         self.provider_status.setText(f"{text} · 密钥已配置" if self.provider.key else "尚未配置生图密钥")
@@ -194,7 +225,7 @@ class Studio(QMainWindow):
         remember.setVisible(sys.platform == "win32")
         layout.addWidget(remember)
         layout.addWidget(label("Seedream 模型或推理接入点", "cardTitle"))
-        models = QComboBox()
+        models = combo("Seedream 模型")
         models.setEditable(True)
         for model, _ in DEFAULT_MODELS:
             models.addItem(model)
@@ -228,6 +259,7 @@ class Studio(QMainWindow):
         if pixmap.isNull():
             return
         self.motion_page.pause()
+        self.wardrobe_page.pause()
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
         side = min(690, self.screen().availableGeometry().height() - 92)
@@ -306,35 +338,100 @@ class Studio(QMainWindow):
         self.project.save()
         self.portrait_page.refresh_versions(version)
         self.motion_page.set_project()
+        self.wardrobe_page.set_project()
         self.desktop_page.refresh()
         self.set_stage(1)
-        self.status("已选用立绘。选择一个动作开始生成，或直接到第三步启动桌宠。")
+        self.status("已选用立绘。可制作动作、添加服装或部署到桌面。")
 
     def submit_motions(self, keys):
-        p, portrait = self.project, self.project.approved
+        p, portrait = self.project, self.motion_page.sprite
         if self.busy or not portrait or not keys or not self.check_provider():
             return
-        drafts = {}
-        for key in keys:
-            note = self.motion_page.drafts.get(key)
-            if note is None:
-                frames = p.motion_paths(key)
-                note = read_json(frames[0].parent / "generation.json").get("note", "") if frames else ""
-            drafts[key] = note.strip()
+        drafts = {key: self.motion_page.draft(key).strip() for key in keys}
         if any(len(note) > 300 for note in drafts.values()):
             self.status("每个动作的调整提示词请控制在 300 字以内。", True)
             return
         provider = self.provider
+
         def task(progress, cancelled):
             completed = 0
             for key in keys:
                 if cancelled.is_set():
                     break
                 version = make_motion(p, portrait, MOTION_BY_KEY[key], provider, drafts[key], progress, cancelled)
-                p.select_motion(key, version)
+                p.select_motion(key, version, portrait)
                 completed += 1
             return completed
+
         self.start_job(task, lambda count: self.status(f"已生成 {count} 个动作。可播放预览，或选回之前的版本。"))
+
+    def add_outfit(self):
+        if self.busy or not self.project.approved:
+            return
+        name, accepted = QInputDialog.getText(self, "添加服装", "服装名称")
+        if accepted and (name := name.strip()):
+            outfit_id = self.project.create_outfit(name[:32])
+            self.wardrobe_page.tabs.setCurrentIndex(0)
+            self.wardrobe_page.refresh(outfit_id)
+            self.wardrobe_page.note.setFocus()
+            self.status("填写服装样式、颜色和鞋子等细节。")
+
+    def submit_outfit(self, outfit_id, note):
+        p = self.project
+        outfit, base = p.outfit(outfit_id), p.approved
+        if self.busy or not base or not outfit or outfit.id == ORIGINAL_OUTFIT:
+            return
+        if len(note) > 300:
+            self.status("服装提示词请控制在 300 字以内。", True)
+            return
+        if not self.check_provider():
+            return
+        provider = self.provider
+
+        def task(progress, cancelled):
+            progress(f"正在生成「{outfit.name}」的服装立绘……")
+            return make_outfit(p, base, outfit.name, provider, note, cancelled)
+
+        def done(version):
+            p.add_outfit_version(outfit.id, base, version)
+            self.wardrobe_page.refresh(outfit.id)
+            self.motion_page.refresh_outfits()
+            self.status("服装已生成。可以穿到桌面，或在变装帧页制作过渡。")
+
+        self.start_job(task, done)
+
+    def submit_transform(self, source, target, note):
+        p = self.project
+        ready = {outfit.sprite for outfit in p.outfits() if outfit.sprite}
+        if self.busy or source == target or not {source, target} <= ready:
+            return
+        if len(note) > 300:
+            self.status("变装提示词请控制在 300 字以内。", True)
+            return
+        if not self.check_provider():
+            return
+        provider = self.provider
+
+        def task(progress, cancelled):
+            return make_transform(p, source, target, provider, note, progress, cancelled)
+
+        def done(_):
+            self.wardrobe_page.change_pair()
+            self.status("变装帧已生成。播放预览后，可在桌面切换这两套服装。")
+
+        self.start_job(task, done)
+
+    def wear_outfit(self, outfit_id):
+        if self.busy:
+            return
+        if self.pet.project is self.project:
+            if self.pet.switch_outfit(outfit_id):
+                self.wardrobe_page.refresh_controls()
+                self.status("已发起桌面换装。")
+        else:
+            self.project.set_desktop_outfit(outfit_id)
+            self.pet_changed()
+            self.status("已设为桌宠下次部署时穿着的服装。")
 
     def start_job(self, task, after):
         self.thread = QThread(self)
@@ -382,23 +479,26 @@ class Studio(QMainWindow):
     def refresh_busy(self):
         self.cancel.setVisible(self.busy)
         self.cancel.setEnabled(self.busy)
-        self.projects.setEnabled(not self.busy)
-        self.new.setEnabled(not self.busy)
+        self.back.setEnabled(not self.busy)
         self.config_button.setEnabled(not self.busy)
         self.portrait_page.refresh_controls()
         self.motion_page.refresh_catalog()
+        self.wardrobe_page.refresh_controls()
+
+    def activate_project(self, project):
+        if not self.busy and self.pet.start(project):
+            self.library.set("active_project", project.id)
+            self.status(f"{project.name} 已部署到桌面。")
+            return True
+        return False
 
     def activate_pet(self):
-        if self.pet.start(self.project):
+        if self.activate_project(self.project):
             self.desktop_page.apply_live()
-            self.library.set("active_project", self.project.id)
-            self.desktop_page.refresh()
-            self.status("桌宠已启动，可通过任务栏通知区域的图标控制。")
 
     def stop_pet(self):
         self.pet.stop()
         self.library.set("active_project", None)
-        self.desktop_page.refresh()
         self.status("桌宠已收起。")
 
     def save_pet_defaults(self):
@@ -448,10 +548,8 @@ class Studio(QMainWindow):
             QApplication.quit()
 
     def closeEvent(self, event):
-        if self.pet.project:
-            event.accept()
-        elif self.busy:
+        if self.pet.project or self.busy:
             event.ignore()
-            self.safe_quit()
+            self.showMinimized()
         else:
             QApplication.quit()

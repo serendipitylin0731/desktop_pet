@@ -4,7 +4,8 @@ from pathlib import Path
 from PIL import Image
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListView, QPlainTextEdit,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS
 
@@ -20,9 +21,17 @@ def label(text, style="", *, wrap=False):
 def button(text, action=None, style=""):
     widget = QPushButton(text)
     widget.setObjectName(style)
-    widget.setCursor(Qt.PointingHandCursor)
     if action:
         widget.clicked.connect(action)
+    return widget
+
+
+def combo(name):
+    widget = QComboBox()
+    view = QListView()
+    view.setSpacing(2)
+    widget.setView(view)
+    widget.setAccessibleName(name)
     return widget
 
 
@@ -52,7 +61,7 @@ def textarea(placeholder):
     edit = QPlainTextEdit()
     edit.setPlaceholderText(placeholder)
     edit.setTabChangesFocus(True)
-    edit.setFixedHeight(65)
+    edit.setFixedHeight(72)
     return edit
 
 
@@ -96,7 +105,6 @@ class Artboard(QWidget):
 
     def set_brush_mode(self, enabled):
         self.marking = enabled
-        self.setCursor(Qt.CrossCursor if enabled else Qt.ArrowCursor)
 
     def mask(self):
         if not self.overlay.isNull():

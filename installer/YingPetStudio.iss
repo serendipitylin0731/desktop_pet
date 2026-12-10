@@ -1,5 +1,5 @@
 ﻿#define Product "映宠工坊"
-#define Version "1.0.0"
+#define Version "1.1.0"
 #define Exe "YingPetStudio.exe"
 
 [Setup]

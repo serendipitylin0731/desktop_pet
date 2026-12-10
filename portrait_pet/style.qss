@@ -1,17 +1,18 @@
-QWidget { color:#29231f; font-size: 13px; }
+QWidget { color:#29231f; font-size:15px; }
 QMainWindow, QWidget#studio, QScrollArea, QWidget#scrollBody { background: #f5f2ec; }
 QWidget#rail { background:#eee8df; border-right:1px solid #e3dbcf; }
 QFrame#divider { background:#e3dbcf; border:none; max-height:1px; }
-QLabel#brand { font-size:20px; font-weight:700; color:#332722; }
-QLabel#brandSub { font-size:11px; color:#73665e; }
-QLabel#section { font-size:12px; color:#746559; font-weight:600; }
-QLabel#title { font-size:31px; font-weight:700; color:#2b231e; }
-QLabel#sectionTitle { font-size:16px; font-weight:700; }
-QLabel#cardTitle { font-size:15px; font-weight:700; }
+QLabel#brand { font-size:18px; font-weight:700; color:#332722; }
+QLabel#brandSub { font-size:13px; color:#73665e; }
+QLabel#section { font-size:13px; color:#746559; font-weight:600; }
+QLabel#title { font-size:32px; font-weight:700; color:#2b231e; }
+QLabel#sectionTitle { font-size:18px; font-weight:700; }
+QLabel#cardTitle { font-size:17px; font-weight:700; }
 QLabel#muted, QLabel#footer { color:#746a60; }
-QLabel#small { color:#746a60; font-size:12px; }
-QLabel#badge { background:#f3dece; color:#8e4529; border-radius:9px; padding:5px 9px; font-size:12px; font-weight:600; }
-QLabel#ready { background:#e4ebe0; color:#385b44; border-radius:9px; padding:5px 9px; font-size:12px; font-weight:600; }
+QLabel#footer, QLabel#message { font-size:13px; }
+QLabel#small { color:#746a60; font-size:13px; }
+QLabel#badge { background:#f3dece; color:#8e4529; border-radius:9px; padding:5px 9px; font-size:13px; font-weight:600; }
+QLabel#ready { background:#e4ebe0; color:#385b44; border-radius:9px; padding:5px 9px; font-size:13px; font-weight:600; }
 QFrame#card { background:#fffdf9; border:1px solid #e5ddd2; border-radius:16px; }
 QFrame#warmCard { background:#f0e9df; border:1px solid #e7ded1; border-radius:13px; }
 QFrame#statusBar { background:#eee8df; border:1px solid #e2d8cb; border-radius:10px; }
@@ -50,3 +51,29 @@ QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }
 QWidget#workflowPage { background:#f5f2ec; }
 QComboBox::down-arrow { image:url("@ASSETS@/down.png"); width:10px; height:10px; }
 QTreeWidget::branch:selected { background:transparent; }
+
+QWidget#chrome, QFrame#appFooter { background:#f5f2ec; }
+QLabel#windowBrand { color:#392b23; font-size:17px; font-weight:700; }
+QLabel#windowLocation { color:#78695e; font-size:14px; }
+QPushButton#windowControl, QPushButton#windowClose { background:transparent; border:none; border-radius:6px; padding:0; }
+QPushButton#windowControl:hover { background:#e8e0d6; }
+QPushButton#windowClose:hover { background:#ab442d; }
+QLabel#homeTitle { font-size:33px; font-weight:700; }
+QLabel#consoleName, QLabel#activePetName { color:#35271f; font-size:22px; font-weight:700; }
+QLabel#petCardName { font-size:17px; font-weight:700; }
+QFrame#pinnedPet { background:#e7ece1; border:1px solid #c7d4bc; border-radius:15px; }
+QFrame#shelfCard { background:#fffdf9; border:1px solid #ddd3c5; border-radius:15px; }
+QFrame#shelfCard:hover { border-color:#bd9783; }
+QLabel#shelfArt { background:#f0eadf; border-radius:9px; }
+QFrame#pinnedPet QLabel#shelfArt { background:#dbe4d5; }
+QPushButton#addPet { background:#f4eee5; border:2px dashed #cbb9a6; border-radius:15px; color:#80513d; font-size:17px; min-height:248px; }
+QPushButton#addPet:hover { background:#ede1d3; border-color:#b67e61; }
+QComboBox { combobox-popup:0; min-height:23px; padding-right:30px; }
+QComboBox:hover { border-color:#bf9e8c; }
+QComboBox::drop-down { width:29px; }
+QComboBox QAbstractItemView { padding:4px; border-radius:8px; outline:none; }
+QComboBox QAbstractItemView::item, QListWidget#wardrobeList::item { min-height:28px; padding:4px 9px; border-radius:5px; }
+QComboBox QAbstractItemView::item:selected { background:#f0ddcc; color:#663823; }
+QTabWidget::pane { border:none; }
+QTabBar::tab { background:#ede6dc; color:#625246; padding:8px 17px; border:1px solid #ded2c4; border-radius:7px; margin-right:6px; }
+QTabBar::tab:selected { background:#fffaf3; color:#8e4129; border-color:#b8896f; }

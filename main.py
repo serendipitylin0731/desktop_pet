@@ -1,5 +1,7 @@
 import hashlib
+import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QLockFile
 from PySide6.QtGui import QFont, QIcon
@@ -13,15 +15,45 @@ from portrait_pet.store import Library, data_directory
 from portrait_pet.studio import Studio
 
 
+DESKTOP_ID = "yingpet-studio"
+
+
+def configure_wslg():
+    if not (os.environ.get("WSL_DISTRO_NAME") and os.environ.get("WAYLAND_DISPLAY")):
+        return
+    os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
+    applications = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "applications"
+    entry = applications / f"{DESKTOP_ID}.desktop"
+
+    def exec_arg(path):
+        value = str(path).replace("%", "%%")
+        for character in ('\\', '"', '`', '$'):
+            value = value.replace(character, '\\' + character)
+        return '"' + value.replace('\\', '\\\\') + '"'
+
+    launcher = (f"[Desktop Entry]\nType=Application\nName=映宠工坊\n"
+                f"Exec={exec_arg(sys.executable)} {exec_arg(Path(__file__).resolve())}\n"
+                f"Icon={ASSETS / 'logo.png'}\nTerminal=false\nCategories=Graphics;\n")
+    try:
+        applications.mkdir(parents=True, exist_ok=True)
+        if not entry.exists() or entry.read_text(encoding="utf-8") != launcher:
+            entry.write_text(launcher, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main():
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YingPetStudio.App")
+    elif sys.platform.startswith("linux"):
+        configure_wslg()
     app = QApplication(sys.argv)
     app.setApplicationName("映宠工坊")
+    app.setDesktopFileName(DESKTOP_ID)
     app.setApplicationVersion(VERSION)
     app.setQuitOnLastWindowClosed(False)
-    app.setFont(QFont("Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC", 10))
+    app.setFont(QFont("Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC", 11))
     app.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
     stylesheet = (ASSETS.parent / "portrait_pet" / "style.qss").read_text(encoding="utf-8")
     app.setStyleSheet(stylesheet.replace("@ASSETS@", ASSETS.as_posix()))
@@ -63,8 +95,9 @@ def main():
     server.newConnection.connect(bring_forward)
     if active:
         pet.start(active)
-        studio.desktop_page.refresh()
-    if not startup:
+    if startup:
+        studio.showMinimized()
+    else:
         studio.open()
     return app.exec()
 

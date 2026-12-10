@@ -1,13 +1,13 @@
 import json
 from pathlib import Path
-from shutil import rmtree
+from shutil import copyfile, rmtree
 from uuid import uuid4
 
 from PIL import Image
 
-from .catalog import ASSETS
+from .catalog import ASSETS, TRANSFORM_COUNT
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
-from .prompts import motion_prompt, portrait_prompt
+from .prompts import motion_prompt, outfit_prompt, portrait_prompt, transform_prompt
 from .seedream import GenerationError, data_uri, generate
 from .store import write_json
 
@@ -27,16 +27,28 @@ def make_portrait(project, provider, note, previous, cancelled):
     raw = generate(provider, portrait_prompt(note, selected, previous), images, "2048x2048")
     if cancelled.is_set():
         raise Stopped("已取消生成。")
+    return save_character(project, raw, provider, note, previous)
+
+
+def save_character(project, raw, provider, note, base):
     image = portrait_image(raw)
     version = uuid4().hex
     path = project.portrait(version)
     save_png(image, path)
     try:
-        write_json(path.with_name("generation.json"), {"note": note, "model": provider.model, "base": previous})
+        write_json(path.with_name("generation.json"), {"note": note, "model": provider.model, "base": base})
     except OSError:
         rmtree(path.parent, ignore_errors=True)
         raise
     return version
+
+
+def make_outfit(project, base, outfit_name, provider, note, cancelled):
+    references = [data_uri(project.portrait(base).read_bytes(), "png")]
+    raw = generate(provider, outfit_prompt(outfit_name, note), references, "2048x2048")
+    if cancelled.is_set():
+        raise Stopped("已取消生成服装。")
+    return save_character(project, raw, provider, note, base)
 
 
 def make_motion(project, portrait, motion, provider, note, progress, cancelled):
@@ -47,7 +59,7 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     try:
         avatar = data_uri(project.portrait(portrait).read_bytes(), "png")
         use_sit = motion.group == "坐姿动作" or motion.key in ("stand2sit", "sit2stand")
-        sit = project.motion_paths("idle_sit") if use_sit else []
+        sit = project.motion_paths("idle_sit", portrait) if use_sit else []
         sit_uri = data_uri(sit[0].read_bytes(), "png") if sit else ""
         guides = json.loads((ASSETS / "poses" / "geometry.json").read_text(encoding="utf-8"))
         _, stand_top, _, stand_bottom = guides["idle_stand"][0]
@@ -73,6 +85,37 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
                 save_png(material(frame, target_height, baseline), work / f"f{index + 1:02}.png")
         write_json(work / "generation.json", {"note": note, "model": provider.model, "count": motion.count})
         work.replace(root / version)
+    finally:
+        if work.exists():
+            rmtree(work, ignore_errors=True)
+    return version
+
+
+def make_transform(project, source, target, provider, note, progress, cancelled):
+    root = project.transform_dir(source, target)
+    before, after = project.portrait(source), project.portrait(target)
+    guide = ASSETS / "poses" / "wardrobe.jpg"
+    images = [data_uri(p.read_bytes(), "png") for p in (before, after)]
+    images.append(data_uri(guide.read_bytes(), "jpeg"))
+    progress("正在生成换装过程的 16 帧精灵表……")
+    raw = generate(provider, transform_prompt(note), images, "2048x2048")
+    if cancelled.is_set():
+        raise Stopped("已取消生成变装过程。")
+    progress("正在处理透明边缘并对齐变装首尾帧……")
+    frames = atlas_tiles(raw)
+    version = uuid4().hex
+    work = root / f".{version}.building"
+    work.mkdir(parents=True)
+    try:
+        copyfile(before, work / "f01.png")
+        for index, frame in enumerate(frames[1:-1], start=2):
+            save_png(material(frame), work / f"f{index:02}.png")
+        copyfile(after, work / f"f{TRANSFORM_COUNT:02}.png")
+        if cancelled.is_set():
+            raise Stopped("已取消生成变装过程。")
+        write_json(work / "generation.json", {"note": note, "model": provider.model, "count": TRANSFORM_COUNT})
+        work.replace(root / version)
+        write_json(root / "active.json", {"version": version})
     finally:
         if work.exists():
             rmtree(work, ignore_errors=True)

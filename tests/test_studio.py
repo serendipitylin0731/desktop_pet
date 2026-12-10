@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSystemTrayIcon
 
 from portrait_pet.credentials import encrypted_key, load_key
 from portrait_pet.pet import DesktopPet
@@ -42,6 +42,16 @@ class StudioTest(unittest.TestCase):
             widget.deleteLater()
         self.app.processEvents()
 
+    def add_pet(self, name="云朵"):
+        self.ui.show_home()
+        self.app.processEvents()
+        add = self.ui.home.content.itemAt(self.ui.home.content.count() - 2).widget().findChild(QPushButton, "addPet")
+        with patch("portrait_pet.studio.QInputDialog.getText", return_value=(name, True)):
+            add.click()
+        self.app.processEvents()
+        self.assertEqual(self.ui.project.name, name)
+        return self.ui.project
+
     def wait_job(self):
         if self.ui.busy:
             loop = QEventLoop()
@@ -51,7 +61,7 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.ui.busy, "generation thread did not finish")
 
     def test_user_flow_with_mocked_images(self):
-        p, ui = self.ui.project, self.ui
+        p, ui = self.add_pet(), self.ui
         path = self.base / "source.png"
         path.write_bytes(render_fixture())
         ui.load_photo(str(path))
@@ -75,18 +85,18 @@ class StudioTest(unittest.TestCase):
         with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
             page.submit.click()
             self.wait_job()
-        self.assertEqual(page.timeline.count(), 16)
-        page.next.click()
-        self.assertEqual(page.timeline.currentRow(), 1)
-        page.play.click()
-        self.assertTrue(page.timer.isActive())
+        self.assertEqual(page.player.timeline.count(), 16)
+        page.player.next.click()
+        self.assertEqual(page.player.timeline.currentRow(), 1)
+        page.player.play.click()
+        self.assertTrue(page.player.timer.isActive())
         playback = QEventLoop()
-        page.timer.timeout.connect(playback.quit)
+        page.player.timer.timeout.connect(playback.quit)
         QTimer.singleShot(2500, playback, playback.quit)
         playback.exec()
-        self.assertEqual(page.timeline.currentRow(), 2)
-        ui.set_stage(2)
-        self.assertFalse(page.timer.isActive())
+        self.assertEqual(page.player.timeline.currentRow(), 2)
+        ui.set_stage(3)
+        self.assertFalse(page.player.timer.isActive())
         ui.desktop_page.start.click()
         self.assertTrue(self.pet.isVisible())
         self.assertTrue(self.pet.tray.isVisible())
@@ -96,7 +106,9 @@ class StudioTest(unittest.TestCase):
         ui.desktop_page.opacity.setCurrentIndex(ui.desktop_page.opacity.findData(70))
         ui.desktop_page.through.setChecked(True)
         self.assertEqual(self.pet.width(), 360)
-        self.assertAlmostEqual(self.pet.windowOpacity(), 0.70, delta=0.02)
+        self.assertEqual(self.pet.opacity, 70)
+        if not self.app.platformName().startswith("wayland"):
+            self.assertAlmostEqual(self.pet.windowOpacity(), 0.70, delta=0.02)
         self.assertTrue(self.pet.windowFlags() & Qt.WindowTransparentForInput)
         self.pet.tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
         self.assertFalse(self.pet.windowFlags() & Qt.WindowTransparentForInput)
@@ -112,6 +124,90 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.pet.tray.isVisible())
         self.assertIsNone(self.library.settings["active_project"])
 
+    def test_home_switch_and_wardrobe_playback(self):
+        ui = self.ui
+        self.assertIsNone(ui.project)
+        self.assertIsNone(ui.console)
+        self.assertEqual(self.library.projects(), [])
+        self.assertFalse(ui.windowIcon().isNull())
+        self.assertTrue(ui.windowFlags() & Qt.FramelessWindowHint)
+        a = self.add_pet("小岚")
+        path = self.base / "source.png"
+        path.write_bytes(render_fixture())
+        ui.load_photo(str(path))
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
+            ui.portrait_page.submit.click()
+            self.wait_job()
+        ui.portrait_page.approve.click()
+        ui.set_stage(2)
+        wardrobe = ui.wardrobe_page
+        with patch("portrait_pet.studio.QInputDialog.getText", return_value=("春装", True)):
+            wardrobe.add.click()
+        wardrobe.note.setPlainText("蓝色外套")
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
+            wardrobe.generate.click()
+            self.wait_job()
+        outfit = a.outfit(wardrobe.selected_id())
+        self.assertTrue(outfit.sprite)
+        wardrobe.tabs.setCurrentIndex(1)
+        wardrobe.transform_note.setPlainText("保留微笑")
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
+            wardrobe.submit_transform.click()
+            self.wait_job()
+        frames = wardrobe.player.frames
+        self.assertEqual(len(frames), 16)
+        self.assertEqual(frames[0].read_bytes(), a.portrait(a.approved).read_bytes())
+        self.assertEqual(frames[-1].read_bytes(), a.portrait(outfit.sprite).read_bytes())
+        self.assertEqual(a.transform_paths(outfit.sprite, a.approved, allow_reverse=True), frames[::-1])
+        ui.set_stage(1)
+        motion = ui.motion_page
+        motion.outfits.setCurrentIndex(motion.outfits.findData(outfit.id))
+        motion.tree.setCurrentItem(motion.items["wave"])
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
+            motion.submit.click()
+            self.wait_job()
+        self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
+        self.assertFalse(a.motion_paths("wave", a.approved))
+
+        ui.show_home()
+        self.app.processEvents()
+        def home_button(text):
+            return next(b for b in ui.home.findChildren(QPushButton) if b.isVisible() and b.text() == text)
+        home_button("部署到桌面").click()
+        self.assertIs(ui.pet.project, a)
+        self.assertEqual(ui.home.content.itemAt(0).widget().objectName(), "pinnedPet")
+        self.assertTrue(ui.pet.switch_outfit(outfit.id))
+        self.assertEqual(ui.pet.current, "outfit_change")
+        for _ in frames:
+            ui.pet.advance()
+        self.assertEqual(ui.pet.sprite, outfit.sprite)
+        self.assertEqual(len(ui.pet.paths["wave"]), 16)
+        ui.pet.set_scale(150)
+        b = self.add_pet("阿森")
+        ui.set_stage(3)
+        self.assertFalse(ui.desktop_page.stop.isEnabled())
+        ui.desktop_page.scale.setCurrentIndex(ui.desktop_page.scale.findData(75))
+        self.assertEqual(ui.pet.scale, 150)
+        # A pre-wardrobe project on disk contains only the approved portrait.
+        legacy = b.portrait(a.approved)
+        legacy.parent.mkdir(parents=True)
+        shutil.copyfile(a.portrait(a.approved), legacy)
+        b.data.update(approved=a.approved, portraits=[a.approved])
+        b.save()
+        self.assertEqual(Library(self.base).lookup(b.id).desktop_outfit().sprite, a.approved)
+        ui.show_home()
+        self.app.processEvents()
+        home_button("切换到桌面").click()
+        self.assertIs(ui.pet.project, b)
+        self.assertEqual(ui.pet.scale, 150)
+        self.assertEqual(self.library.settings["active_project"], b.id)
+        ui.chrome.maximize.click()
+        self.assertTrue(ui.isMaximized())
+        ui.chrome.maximize.click()
+        self.assertFalse(ui.isMaximized())
+        self.assertFalse(ui.console.findChildren(QComboBox, "projectChooser"))
+        self.assertFalse(ui.portrait_page.mark.testAttribute(Qt.WA_SetCursor))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI")
     def test_windows_key_storage(self):
         ciphertext = encrypted_key("synthetic-key")
@@ -119,7 +215,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(load_key(ciphertext), "synthetic-key")
 
     def test_sitting_and_queued_posture_transition(self):
-        p, ui = self.ui.project, self.ui
+        p, ui = self.add_pet(), self.ui
         path = self.base / "source.png"
         path.write_bytes(render_fixture())
         ui.load_photo(str(path))

@@ -121,8 +121,8 @@ class PipelineTest(unittest.TestCase):
         from portrait_pet.catalog import ASSETS
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
-        self.assertEqual(len(MOTIONS), 15)
-        self.assertEqual(sum(m.count for m in MOTIONS), 304)
+        self.assertEqual(len(MOTIONS), 23)
+        self.assertEqual(sum(m.count for m in MOTIONS), 432)
         for motion in MOTIONS:
             self.assertEqual(len(geometry[motion.key]), motion.count)
             for i in range(1, motion.count // 16 + 1):
