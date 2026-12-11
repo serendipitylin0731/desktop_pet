@@ -527,6 +527,8 @@ class Studio(QMainWindow):
 
     def job_cleanup(self):
         self.thread = self.worker = self.callback = None
+        if self.pet.project is self.project:
+            self.pet.refresh_assets()
         if 1 not in self.pending_pages:
             self.motion_page.refresh_versions()
         if self.stack.currentIndex() == 3:
@@ -561,8 +563,12 @@ class Studio(QMainWindow):
         return False
 
     def activate_pet(self):
+        page = self.desktop_page
+        scale, opacity, through = page.scale.value(), page.opacity.value(), page.through.isChecked()
         if self.activate_project(self.project):
-            self.desktop_page.apply_live()
+            self.pet.set_scale(scale)
+            self.pet.set_opacity(opacity)
+            self.pet.set_through(through)
 
     def stop_pet(self):
         self.pet.stop()
@@ -596,9 +602,9 @@ class Studio(QMainWindow):
         self.refresh_icon()
 
     def refresh_icon(self):
-        self.desktop_page.refresh()
         if self.pet.project and self.pet.project.id == self.project.id:
             self.pet.refresh_icon()
+        self.desktop_page.refresh()
 
     def open(self):
         if self.isMinimized():
@@ -616,8 +622,10 @@ class Studio(QMainWindow):
             QApplication.quit()
 
     def closeEvent(self, event):
-        if self.pet.project or self.busy:
+        if self.busy and self.pet.project is None:
             event.ignore()
             self.showMinimized()
-        else:
+            return
+        event.accept()
+        if self.pet.project is None:
             QApplication.quit()

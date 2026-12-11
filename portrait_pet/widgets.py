@@ -5,7 +5,7 @@ from PIL import Image
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListView, QPlainTextEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS
 
@@ -44,6 +44,36 @@ def horizontal(*widgets, spacing=8):
         else:
             layout.addWidget(widget)
     return layout
+
+
+class PercentSlider(QWidget):
+    valueChanged = Signal(int)
+
+    def __init__(self, name, limits, value=100):
+        super().__init__()
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setAccessibleName(name)
+        self.slider.setRange(*limits)
+        self.slider.setValue(value)
+        self.slider.setMinimumWidth(105)
+        self.readout = label(f"{self.slider.value()}%", "small")
+        self.readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.readout.setMinimumWidth(self.readout.fontMetrics().horizontalAdvance("200%") + 4)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.slider, 1)
+        layout.addWidget(self.readout)
+        self.slider.valueChanged.connect(self.changed)
+
+    def changed(self, value):
+        self.readout.setText(f"{value}%")
+        self.valueChanged.emit(value)
+
+    def setValue(self, value):
+        self.slider.setValue(value)
+
+    def value(self):
+        return self.slider.value()
 
 
 def card(title=None, badge=None, *, style="card"):

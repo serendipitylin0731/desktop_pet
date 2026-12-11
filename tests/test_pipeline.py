@@ -148,14 +148,16 @@ class PipelineTest(unittest.TestCase):
         pivot = ys.min() + round(height * .65)
         for frame in frames:
             np.testing.assert_array_equal(frame[pivot:], base[pivot:])
-        # Two identical breaths have exactly one different frame: the brief blink.
+        # Each breath has a brief blink at a different phase.
         blinks = [i for i in range(IDLE_BREATH_FRAMES)
                   if not np.array_equal(frames[i], frames[i + IDLE_BREATH_FRAMES])]
-        self.assertEqual(len(blinks), 1)
-        i = blinks[0]
-        changed = np.any(frames[i] != frames[i + IDLE_BREATH_FRAMES], axis=2)
-        self.assertTrue(np.any(changed))
-        self.assertLess(np.nonzero(changed)[0].max(), ys.min() + height * .28)
+        self.assertEqual(blinks, [8, 10])
+        for i in blinks:
+            changed = np.any(frames[i] != frames[i + IDLE_BREATH_FRAMES], axis=2)
+            self.assertLess(np.nonzero(changed)[0].max(), ys.min() + height * .28)
+        # The lighter closed-eye fixture replaces the dark irises on frames 11 and 33.
+        for blink, opened in ((10, 34), (32, 8)):
+            self.assertGreater(frames[blink][:, :, :3].sum(), frames[opened][:, :, :3].sum())
         self.assertFalse(np.array_equal(base, frames[IDLE_BREATH_FRAMES // 2]))
         self.assertTrue(np.array_equal(frames[-1], frames[1]))
 

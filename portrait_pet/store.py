@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import MOTION_BY_KEY, TRANSFORM_COUNT
+from .catalog import INTERVAL_LIMITS, MEAN_INTERVALS, MOTION_BY_KEY, TRANSFORM_COUNT
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 ORIGINAL_OUTFIT = "original"
@@ -150,6 +150,25 @@ class Project:
         with self._write_guard:
             self.data["outfits"][outfit_id].setdefault("selected", {})[self.approved] = version
             self.save()
+
+    def other_outfits(self, outfit_id, sprite):
+        return [outfit for outfit in self.outfits()
+                if outfit.id != outfit_id and outfit.sprite and outfit.sprite != sprite]
+
+    def mean_interval(self, kind):
+        default = MEAN_INTERVALS[kind]
+        values = self.data.get("mean_intervals")
+        value = values.get(kind) if isinstance(values, dict) else None
+        return value if type(value) is int and INTERVAL_LIMITS[0] <= value <= INTERVAL_LIMITS[1] else default
+
+    def set_mean_interval(self, kind, seconds):
+        if kind not in MEAN_INTERVALS or type(seconds) is not int or not INTERVAL_LIMITS[0] <= seconds <= INTERVAL_LIMITS[1]:
+            raise ValueError("平均间隔超出可设置范围。")
+        with self._write_guard:
+            values = {key: self.mean_interval(key) for key in MEAN_INTERVALS}
+            values[kind] = seconds
+            write_json(self.meta, {**self.data, "mean_intervals": values})
+            self.data["mean_intervals"] = values
 
     def desktop_outfit(self):
         outfit = self.outfit(self.data.get("desktop_outfit"))

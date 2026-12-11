@@ -3,16 +3,19 @@ from functools import partial
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget, QWidgetAction
 
 from . import APP_NAME
-from .catalog import (ACTION_INTERVAL, ASSETS, BASE_SIZE, FRAME_MS, MOTIONS, MOTION_BY_KEY,
-                      OPACITY_OPTIONS, SCALE_OPTIONS, SWITCH_INTERVAL, TRANSFORM_FRAME_MS)
+from .catalog import (ASSETS, BASE_SIZE, FRAME_MS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE,
+                      SCALE_RANGE, TRANSFORM_FRAME_MS, percent_value)
 from .store import ORIGINAL_OUTFIT
+from .tray import pet_tray_icon
+from .widgets import PercentSlider
 
 
 class DesktopPet(QWidget):
     changed = Signal()
+    appearance_changed = Signal()
 
     def __init__(self, library, open_studio):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -22,6 +25,7 @@ class DesktopPet(QWidget):
         self.open_studio = open_studio
         self.exit_app = QApplication.quit
         self.paths = {}
+        self.playing_frames = []
         self.project = None
         self.sprite = None
         self.outfit_id = ORIGINAL_OUTFIT
@@ -34,6 +38,7 @@ class DesktopPet(QWidget):
         self.opacity = 100
         self.through = False
         self.pending = False
+        self.action_due = False
         self.drag_origin = None
         self.system_drag = False
         self.moved = False
@@ -51,9 +56,15 @@ class DesktopPet(QWidget):
         self.frame_timer.setTimerType(Qt.PreciseTimer)
         self.frame_timer.timeout.connect(self.advance)
         self.action_timer = QTimer(self, singleShot=True)
-        self.action_timer.timeout.connect(self.random_action)
+        self.action_timer.timeout.connect(self.auto_action)
         self.switch_timer = QTimer(self, singleShot=True)
         self.switch_timer.timeout.connect(self.auto_switch)
+        self.outfit_timer = QTimer(self, singleShot=True)
+        self.outfit_timer.timeout.connect(self.random_outfit)
+        self.timers = {"action": self.action_timer, "posture": self.switch_timer, "outfit": self.outfit_timer}
+        for timer in self.timers.values():
+            timer.setTimerType(Qt.PreciseTimer)
+        self.resize(BASE_SIZE, BASE_SIZE)
 
     def start(self, project):
         outfit = project.desktop_outfit()
@@ -73,6 +84,9 @@ class DesktopPet(QWidget):
             visible = any(screen.availableGeometry().contains(saved + QPoint(self.width() // 2, self.height() // 2))
                           for screen in QApplication.screens())
             self.move(saved if visible else fallback)
+        for timer in self.timers.values():
+            timer.stop()
+        self.pending = self.action_due = False
         self.use_outfit(outfit)
         self.tray.show()
         self.tray.setToolTip(f"{APP_NAME} · {project.name}")
@@ -83,19 +97,12 @@ class DesktopPet(QWidget):
     def use_outfit(self, outfit):
         self.outfit_id = outfit.id
         self.sprite = outfit.sprite
-        self.paths = {motion.key: self.project.motion_paths(motion.key, outfit.sprite) for motion in MOTIONS}
-        if not self.paths["idle_stand"]:
-            self.paths["idle_stand"] = [self.project.portrait(outfit.sprite)]
+        self.load_motion_paths()
         self.state = "stand"
         self.outfit_change = None
-        self.pending = False
         self.pixmaps.clear()
-        self.action_timer.stop()
-        self.switch_timer.stop()
-        self.set_sequence("idle_stand", "idle")
         self.refresh_icon()
-        self.rearm_action()
-        self.rearm_switch()
+        self.resume_idle()
 
     def switch_outfit(self, outfit_id):
         if self.project is None or self.outfit_change is not None:
@@ -103,6 +110,7 @@ class DesktopPet(QWidget):
         outfit = self.project.outfit(outfit_id)
         if not outfit or not outfit.sprite or outfit.sprite == self.sprite:
             return False
+        self.outfit_timer.stop()
         self.outfit_change = outfit
         if self.mode == "idle":
             self.start_outfit_change()
@@ -117,8 +125,6 @@ class DesktopPet(QWidget):
         if not frames:
             self.finish_outfit_change()
             return
-        self.action_timer.stop()
-        self.switch_timer.stop()
         self.paths["outfit_change"] = frames
         self.set_sequence("outfit_change", "outfit")
 
@@ -135,11 +141,7 @@ class DesktopPet(QWidget):
     def refresh_icon(self):
         if self.project is None:
             return
-        path = self.project.custom_icon
-        if not path.is_file():
-            path = self.paths["idle_stand"][0]
-        icon = QIcon(str(path))
-        self.tray.setIcon(icon if not icon.isNull() else self.default_icon)
+        self.tray.setIcon(pet_tray_icon(self.project, self.paths["idle_stand"][0]))
 
     def stop(self):
         self.hide()
@@ -148,13 +150,16 @@ class DesktopPet(QWidget):
         self.sprite = None
         self.outfit_change = None
         self.frame_timer.stop()
-        self.action_timer.stop()
-        self.switch_timer.stop()
+        self.playing_frames = []
+        self.paths.clear()
+        self.pending = self.action_due = False
+        for timer in self.timers.values():
+            timer.stop()
         self.pixmaps.clear()
         self.changed.emit()
 
     def paintEvent(self, event):
-        frames = self.paths.get(self.current, [])
+        frames = self.playing_frames
         if not frames:
             return
         frame = frames[self.frame % len(frames)]
@@ -181,34 +186,72 @@ class DesktopPet(QWidget):
         if self.project is None:
             return
         self.frame += 1
-        if self.frame >= len(self.paths[self.current]):
+        if self.frame >= len(self.playing_frames):
             if self.mode == "outfit":
                 self.finish_outfit_change()
             elif self.mode == "transition":
                 self.state = "sit" if self.current == "stand2sit" else "stand"
-                self.finish_switch()
+                self.resume_idle()
             elif self.mode == "action":
-                self.set_sequence(f"idle_{self.state}", "idle")
-                self.rearm_action()
-                if self.outfit_change:
-                    self.start_outfit_change()
-                elif self.pending:
-                    self.switch_posture()
+                self.resume_idle()
             else:
                 self.frame = 0
         self.update()
 
     def actions(self):
         group = "站立动作" if self.state == "stand" else "坐姿动作"
-        return [motion for motion in MOTIONS if motion.group == group and self.paths[motion.key]]
+        return [motion for motion in MOTIONS if motion.group == group and self.paths.get(motion.key)]
 
-    def rearm_action(self):
-        if self.actions():
-            self.action_timer.start(random.randint(*ACTION_INTERVAL) * 1000)
+    def schedule(self, kind, *, restart=True):
+        timer = self.timers[kind]
+        if self.project is None:
+            timer.stop()
+            return
+        if kind == "action":
+            available = self.mode != "action" and not self.action_due and self.actions()
+        elif kind == "posture":
+            available = self.mode != "transition" and not self.pending and self.paths["idle_sit"]
+        else:
+            available = self.outfit_change is None and self.project.other_outfits(self.outfit_id, self.sprite)
+        if not available:
+            timer.stop()
+        elif restart or not timer.isActive():
+            mean_ms = self.project.mean_interval(kind) * 1000
+            spread = mean_ms // 5
+            timer.start(random.randint(mean_ms - spread, mean_ms + spread))
 
-    def rearm_switch(self):
-        if self.paths["idle_sit"]:
-            self.switch_timer.start(random.randint(*SWITCH_INTERVAL) * 1000)
+    def auto_action(self):
+        if self.mode == "idle":
+            self.random_action()
+        else:
+            self.action_due = True
+
+    def random_outfit(self):
+        if self.project:
+            choices = self.project.other_outfits(self.outfit_id, self.sprite)
+            if choices:
+                self.switch_outfit(random.choice(choices).id)
+
+    def load_motion_paths(self):
+        self.paths = {motion.key: self.project.motion_paths(motion.key, self.sprite) for motion in MOTIONS}
+        if not self.paths["idle_stand"]:
+            self.paths["idle_stand"] = [self.project.portrait(self.sprite)]
+
+    def refresh_assets(self):
+        if self.project is None:
+            return
+        previous = self.paths["idle_stand"][0]
+        self.load_motion_paths()
+        if self.paths["idle_stand"][0] != previous:
+            self.refresh_icon()
+        if self.mode == "idle":
+            if not self.paths[self.current]:
+                self.state = "stand"
+                self.resume_idle()
+                return
+            self.playing_frames = self.paths[self.current]
+        for kind in self.timers:
+            self.schedule(kind, restart=False)
 
     def random_action(self):
         options = self.actions()
@@ -223,6 +266,7 @@ class DesktopPet(QWidget):
 
     def set_sequence(self, key, mode):
         self.current, self.mode, self.frame = key, mode, 0
+        self.playing_frames = self.paths[key]
         self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].frame_ms)
         self.update()
 
@@ -233,24 +277,33 @@ class DesktopPet(QWidget):
             self.pending = True
 
     def switch_posture(self):
-        if self.mode != "idle" or not self.paths["idle_sit"]:
+        if self.mode != "idle" or not self.paths.get("idle_sit"):
             return
         self.pending = False
         self.switch_timer.stop()
-        self.action_timer.stop()
         transition = "stand2sit" if self.state == "stand" else "sit2stand"
         if self.paths[transition]:
             self.set_sequence(transition, "transition")
         else:
             self.state = "sit" if self.state == "stand" else "stand"
-            self.finish_switch()
+            self.resume_idle()
 
-    def finish_switch(self):
+    def resume_idle(self):
+        if not self.paths["idle_sit"]:
+            self.state = "stand"
+            self.pending = False
         self.set_sequence(f"idle_{self.state}", "idle")
-        self.rearm_action()
-        self.rearm_switch()
+        if not self.actions():
+            self.action_due = False
+        for kind in self.timers:
+            self.schedule(kind, restart=False)
         if self.outfit_change:
             self.start_outfit_change()
+        elif self.pending:
+            self.switch_posture()
+        elif self.action_due:
+            self.action_due = False
+            self.random_action()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -297,13 +350,16 @@ class DesktopPet(QWidget):
                 option.setEnabled(self.outfit_change is None)
         switch = menu.addAction("坐下" if self.state == "stand" else "站起来", self.switch_posture)
         switch.setEnabled(bool(self.paths.get("idle_sit")))
-        for title, values, current, setter in (("大小", SCALE_OPTIONS, self.scale, self.set_scale),
-                                                 ("透明度", OPACITY_OPTIONS, self.opacity, self.set_opacity)):
+        for title, limits, current, setter in (("大小", SCALE_RANGE, self.scale, self.set_scale),
+                                               ("透明度", OPACITY_RANGE, self.opacity, self.set_opacity)):
             submenu = menu.addMenu(title)
-            for value in values:
-                action = submenu.addAction(f"{value}%", partial(setter, value))
-                action.setCheckable(True)
-                action.setChecked(value == current)
+            slider = PercentSlider(title, limits, current)
+            slider.setContentsMargins(10, 7, 10, 7)
+            slider.setMinimumWidth(190)
+            slider.valueChanged.connect(setter)
+            action = QWidgetAction(submenu)
+            action.setDefaultWidget(slider)
+            submenu.addAction(action)
         through = menu.addAction("窗口穿透")
         through.setCheckable(True)
         through.setChecked(self.through)
@@ -313,7 +369,7 @@ class DesktopPet(QWidget):
             menu.addAction("清除默认启动项", lambda: self.library.set("pet_defaults", {}))
         menu.addSeparator()
         menu.addAction("打开工作台", self.open_studio)
-        menu.addAction("退出", self.exit_app)
+        menu.addAction("退出工坊和桌宠", self.exit_app)
 
     def tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -323,27 +379,39 @@ class DesktopPet(QWidget):
                 self.open_studio()
 
     def set_scale(self, value):
-        self.scale = value if value in SCALE_OPTIONS else 100
+        value = percent_value(value, SCALE_RANGE)
+        if self.scale == value:
+            return
+        self.scale = value
         size = BASE_SIZE * self.scale // 100
         self.resize(size, size)
         self.pixmaps.clear()
         self.update()
+        self.appearance_changed.emit()
 
     def set_opacity(self, value):
-        self.opacity = value if value in OPACITY_OPTIONS else 100
+        value = percent_value(value, OPACITY_RANGE)
+        if self.opacity == value:
+            return
+        self.opacity = value
         if QApplication.platformName().startswith("wayland"):
             self.update()
         else:
             self.setWindowOpacity(self.opacity / 100)
+        self.appearance_changed.emit()
 
     def set_through(self, checked):
+        if self.through == checked:
+            return
         visible, position = self.isVisible(), self.pos()
         self.through = checked
         self.setWindowFlag(Qt.WindowTransparentForInput, checked)
         self.move(position)
-        self.set_opacity(self.opacity)
+        if not QApplication.platformName().startswith("wayland"):
+            self.setWindowOpacity(self.opacity / 100)
         if visible:
             self.show()
+        self.appearance_changed.emit()
 
     def save_defaults(self):
         self.library.set("pet_defaults", {"x": self.x(), "y": self.y(), "scale": self.scale,

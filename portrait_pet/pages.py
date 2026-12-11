@@ -1,12 +1,15 @@
+from functools import partial
+
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, Slot
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QTreeWidget,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .catalog import ASSETS, MOTIONS, MOTION_BY_KEY, OPACITY_OPTIONS, SCALE_OPTIONS
+from .catalog import ASSETS, INTERVAL_LIMITS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE, SCALE_RANGE, percent_value
 from .player import FramePlayer
 from .store import read_json
-from .widgets import Artboard, button, card, combo, horizontal, label, textarea
+from .tray import pet_tray_icon
+from .widgets import Artboard, PercentSlider, button, card, combo, horizontal, label, textarea
 
 
 def page(parent, title, help_text):
@@ -385,22 +388,32 @@ class DesktopPage(QWidget):
         preview_layout.addWidget(self.assets)
         row.addWidget(preview_card, 1)
         controls, control_layout = card("运行设置")
-        self.scale = combo("桌宠大小")
-        self.opacity = combo("桌宠透明度")
-        for widget, values, selected in ((self.scale, SCALE_OPTIONS, 100), (self.opacity, OPACITY_OPTIONS, 100)):
-            for value in values:
-                widget.addItem(f"{value}%", value)
-            widget.setCurrentIndex(widget.findData(selected))
-        self.scale.setAccessibleName("桌宠大小")
-        self.opacity.setAccessibleName("桌宠透明度")
-        self.scale.currentIndexChanged.connect(lambda: self.apply_live())
-        self.opacity.currentIndexChanged.connect(lambda: self.apply_live())
-        control_layout.addLayout(horizontal(label("大小"), None, self.scale))
-        control_layout.addLayout(horizontal(label("透明度"), None, self.opacity))
+        self.scale = PercentSlider("桌宠大小", SCALE_RANGE)
+        self.opacity = PercentSlider("桌宠透明度", OPACITY_RANGE)
+        self.scale.valueChanged.connect(lambda value: self.apply_live(studio.pet.set_scale, value))
+        self.opacity.valueChanged.connect(lambda value: self.apply_live(studio.pet.set_opacity, value))
+        for title, control in (("大小", self.scale), ("透明度", self.opacity)):
+            row_layout = horizontal(label(title))
+            row_layout.addWidget(control, 1)
+            control_layout.addLayout(row_layout)
         self.through = QCheckBox("窗口穿透")
-        self.through.toggled.connect(lambda: self.apply_live())
+        self.through.toggled.connect(lambda value: self.apply_live(studio.pet.set_through, value))
+        studio.pet.appearance_changed.connect(self.sync_live)
         control_layout.addWidget(self.through)
         control_layout.addWidget(label("开启后可通过双击托盘图标恢复桌宠交互。", "small", wrap=True))
+        control_layout.addWidget(label("自动行为 · 平均间隔", "cardTitle"))
+        self.intervals = {}
+        for kind, title in (("action", "触发动作"), ("posture", "变换姿势"), ("outfit", "切换服装")):
+            field = QSpinBox()
+            field.setRange(*INTERVAL_LIMITS)
+            field.setSuffix(" 秒")
+            field.setAccessibleName(f"{title}平均间隔")
+            field.setKeyboardTracking(False)
+            field.valueChanged.connect(partial(self.change_interval, kind))
+            self.intervals[kind] = field
+            control_layout.addLayout(horizontal(label(title), None, field))
+        self.interval_hint = label("", "small", wrap=True)
+        control_layout.addWidget(self.interval_hint)
         icon_box, icon_layout = card(style="warmCard")
         self.tray = label("")
         self.tray.setFixedSize(38, 38)
@@ -425,16 +438,31 @@ class DesktopPage(QWidget):
         opacity = pet.opacity if current else saved.get("opacity", 100)
         through = pet.through if current else saved.get("through", False)
         with QSignalBlocker(self.scale), QSignalBlocker(self.opacity), QSignalBlocker(self.through):
-            self.scale.setCurrentIndex(max(0, self.scale.findData(scale)))
-            self.opacity.setCurrentIndex(max(0, self.opacity.findData(opacity)))
+            self.scale.setValue(percent_value(scale, SCALE_RANGE))
+            self.opacity.setValue(percent_value(opacity, OPACITY_RANGE))
             self.through.setChecked(bool(through))
 
-    def apply_live(self):
-        pet = self.studio.pet
-        if pet.project is self.studio.project:
-            pet.set_scale(self.scale.currentData())
-            pet.set_opacity(self.opacity.currentData())
-            pet.set_through(self.through.isChecked())
+    def sync_live(self):
+        if self.isVisible() and self.studio.pet.project is self.studio.project:
+            self.sync_settings()
+
+    def apply_live(self, setter, value):
+        if self.studio.pet.project is self.studio.project:
+            setter(value)
+
+    def change_interval(self, kind, seconds):
+        p = self.studio.project
+        if not self.intervals[kind].isEnabled():
+            return
+        try:
+            p.set_mean_interval(kind, seconds)
+        except (ValueError, OSError) as error:
+            with QSignalBlocker(self.intervals[kind]):
+                self.intervals[kind].setValue(p.mean_interval(kind))
+            self.studio.status(f"无法保存平均间隔。{error}", True)
+            return
+        if self.studio.pet.project is p:
+            self.studio.pet.schedule(kind)
 
     def refresh(self):
         p = self.studio.project
@@ -445,10 +473,23 @@ class DesktopPage(QWidget):
         portrait = p.portrait(sprite) if sprite else None
         frame = stand[0] if stand else portrait
         self.preview.set_image(frame)
-        icon = p.custom_icon if p.custom_icon.is_file() else frame
-        pixmap = QPixmap(str(icon or ASSETS / "logo.png"))
-        self.tray.setPixmap(pixmap.scaled(38, 38, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        count = sum(bool(p.motion_paths(motion.key, sprite)) for motion in MOTIONS)
+        icon = self.studio.pet.tray.icon() if current else pet_tray_icon(p, frame)
+        self.tray.setPixmap(icon.pixmap(38, 38))
+        available = {m.key for m in MOTIONS if sprite and p.motion_paths(m.key, sprite)}
+        count = len(available)
+        can_sit = bool(self.studio.pet.paths.get("idle_sit")) if current else "idle_sit" in available
+        outfit_id = self.studio.pet.outfit_id if current else p.desktop_outfit().id
+        can_change = bool(sprite and p.other_outfits(outfit_id, sprite))
+        hints = ["每次等待在平均值上下浮动 20%。"]
+        if not can_sit:
+            hints.append("生成当前服装的坐姿待机后可调整换姿。")
+        if not can_change:
+            hints.append("有两套可穿服装后可调整换装。")
+        self.interval_hint.setText("".join(hints))
+        for kind, field in self.intervals.items():
+            with QSignalBlocker(field):
+                field.setValue(p.mean_interval(kind))
+                field.setEnabled({"action": True, "posture": can_sit, "outfit": can_change}[kind])
         self.assets.setText(f"已生成 {count}/{len(MOTIONS)} 个动作。" if portrait else "")
         self.available.setText("运行中" if current else ("可启动" if portrait else "等待立绘"))
         self.start.setText("重新部署" if current else ("切换到桌面" if active else "启动桌宠"))

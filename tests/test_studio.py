@@ -4,19 +4,20 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from uuid import uuid4
 from unittest.mock import patch
 
 from PySide6.QtCore import QEventLoop, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPushButton, QSystemTrayIcon
 
-from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS
+from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY
 from portrait_pet.console import load_console_portrait
 from portrait_pet.credentials import encrypted_key, load_key
 from portrait_pet.pet import DesktopPet
 from portrait_pet.seedream import Provider
-from portrait_pet.store import Library
+from portrait_pet.store import Library, ORIGINAL_OUTFIT, write_json
 from portrait_pet.studio import Studio
 from portrait_pet.workflow import Stopped
 from test_pipeline import render_fixture
@@ -247,18 +248,18 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(self.pet.tray.isVisible())
         self.assertTrue(self.pet.windowFlags() & Qt.Tool)
         self.assertTrue(self.pet.windowFlags() & Qt.WindowStaysOnTopHint)
-        ui.desktop_page.scale.setCurrentIndex(ui.desktop_page.scale.findData(150))
-        ui.desktop_page.opacity.setCurrentIndex(ui.desktop_page.opacity.findData(70))
+        ui.desktop_page.scale.setValue(147)
+        ui.desktop_page.opacity.setValue(73)
         ui.desktop_page.through.setChecked(True)
-        self.assertEqual(self.pet.width(), 360)
-        self.assertEqual(self.pet.opacity, 70)
+        self.assertEqual(self.pet.width(), 352)
+        self.assertEqual(self.pet.opacity, 73)
         if not self.app.platformName().startswith("wayland"):
-            self.assertAlmostEqual(self.pet.windowOpacity(), 0.70, delta=0.02)
+            self.assertAlmostEqual(self.pet.windowOpacity(), 0.73, delta=0.02)
         self.assertTrue(self.pet.windowFlags() & Qt.WindowTransparentForInput)
         self.pet.tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
         self.assertFalse(self.pet.windowFlags() & Qt.WindowTransparentForInput)
         ui.desktop_page.save.click()
-        self.assertEqual(self.library.settings["pet_defaults"]["scale"], 150)
+        self.assertEqual(self.library.settings["pet_defaults"]["scale"], 147)
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "action")
         self.assertEqual(page.player.timer.interval(), self.pet.frame_timer.interval())
@@ -333,7 +334,7 @@ class StudioTest(unittest.TestCase):
         b = self.add_pet("阿森")
         ui.set_stage(3)
         self.assertFalse(ui.desktop_page.stop.isEnabled())
-        ui.desktop_page.scale.setCurrentIndex(ui.desktop_page.scale.findData(75))
+        ui.desktop_page.scale.setValue(77)
         self.assertEqual(ui.pet.scale, 150)
         # A pre-wardrobe project on disk contains only the approved portrait.
         legacy = b.portrait(a.approved)
@@ -360,6 +361,88 @@ class StudioTest(unittest.TestCase):
         ciphertext = encrypted_key("synthetic-key")
         self.assertNotIn("synthetic-key", ciphertext)
         self.assertEqual(load_key(ciphertext), "synthetic-key")
+
+    def test_desktop_intervals_sliders_and_tray_lifecycle(self):
+        p, ui, pet = self.add_pet(), self.ui, self.pet
+        sprite = uuid4().hex
+        src = p.portrait(sprite)
+        src.parent.mkdir(parents=True)
+        src.write_bytes(render_fixture())
+        p.data.update(approved=sprite, portraits=[sprite])
+        p.save()
+        ui.set_stage(3)
+        page = ui.desktop_page
+        self.assertFalse(page.intervals["posture"].isEnabled())
+        self.assertFalse(page.intervals["outfit"].isEnabled())
+        self.assertTrue(page.intervals["action"].isEnabled())
+        page.intervals["action"].setValue(17)
+        page.scale.setValue(113)
+        page.opacity.setValue(61)
+        page.start.click()
+        self.assertFalse(p.other_outfits(ORIGINAL_OUTFIT, uuid4().hex))
+        self.assertEqual((pet.scale, pet.opacity), (113, 61))
+        self.assertFalse(any(timer.isActive() for timer in pet.timers.values()))
+
+        for key in ("jump", "idle_sit"):
+            version = uuid4().hex
+            folder = p.assets_for(sprite, key) / version
+            folder.mkdir(parents=True)
+            for index in range(1, MOTION_BY_KEY[key].count + 1):
+                shutil.copyfile(src, folder / f"f{index:02}.png")
+            write_json(folder / "generation.json", {"count": MOTION_BY_KEY[key].count})
+            p.select_motion(key, version)
+        other = p.create_outfit("外套")
+        variant = uuid4().hex
+        dest = p.portrait(variant)
+        dest.parent.mkdir(parents=True)
+        shutil.copyfile(src, dest)
+        p.add_outfit_version(other, sprite, variant)
+        pet.refresh_assets()
+        page.refresh()
+        for field in page.intervals.values():
+            self.assertTrue(field.isEnabled())
+        with patch("portrait_pet.pet.random.randint", side_effect=lambda lo, hi: hi) as draw:
+            page.intervals["posture"].setValue(6)
+            draw.assert_called_with(4800, 7200)
+            self.assertEqual(pet.switch_timer.interval(), 7200)
+        with patch("portrait_pet.pet.random.randint", side_effect=lambda lo, hi: lo):
+            page.intervals["outfit"].setValue(8)
+            self.assertEqual(pet.outfit_timer.interval(), 6400)
+        restored = Library(self.base).lookup(p.id)
+        self.assertEqual([restored.mean_interval(k) for k in ("action", "posture", "outfit")], [17, 6, 8])
+
+        # A due wardrobe change waits for the gesture even without a transform atlas.
+        pet.play_action("jump")
+        pet.random_outfit()
+        self.assertEqual(pet.outfit_id, ORIGINAL_OUTFIT)
+        for _ in range(16):
+            pet.advance()
+        self.assertEqual(pet.outfit_id, other)
+        self.assertFalse(page.intervals["posture"].isEnabled())
+        self.assertFalse(pet.switch_timer.isActive())
+        self.assertTrue(pet.outfit_timer.isActive())
+        pet.random_outfit()
+        self.assertEqual(pet.outfit_id, ORIGINAL_OUTFIT)
+        self.assertTrue(pet.switch_timer.isActive())
+
+        menu = QMenu()
+        pet.populate_menu(menu)
+        for title, value in (("大小", 138), ("透明度", 82)):
+            submenu = next(child for child in menu.findChildren(QMenu) if child.title() == title)
+            submenu.actions()[0].defaultWidget().slider.setValue(value)
+        self.assertEqual((pet.scale, pet.opacity), (138, 82))
+        self.assertEqual((page.scale.value(), page.opacity.value()), (138, 82))
+
+        ui.chrome.close_button.click()
+        self.assertFalse(ui.isVisible())
+        self.assertTrue(pet.isVisible() and pet.tray.isVisible())
+        self.assertTrue(pet.frame_timer.isActive())
+        pet.open_studio = ui.open
+        pet.tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+        self.assertTrue(ui.isVisible())
+        self.assertFalse(ui.isMinimized())
+        pet.stop()
+        self.assertFalse(any(timer.isActive() for timer in pet.timers.values()))
 
     def test_sitting_and_queued_posture_transition(self):
         p, ui = self.add_pet(), self.ui

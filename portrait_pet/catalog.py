@@ -8,10 +8,17 @@ IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
 TRANSFORM_COUNT = 16
 BASE_SIZE = 240
-ACTION_INTERVAL = (18, 40)
-SWITCH_INTERVAL = (90, 180)
-SCALE_OPTIONS = (50, 75, 100, 125, 150, 200)
-OPACITY_OPTIONS = (100, 90, 80, 70, 60, 50, 30)
+MEAN_INTERVALS = {"action": 29, "posture": 135, "outfit": 300}
+INTERVAL_LIMITS = (1, 86400)
+SCALE_RANGE = (50, 200)
+OPACITY_RANGE = (30, 100)
+
+
+
+def percent_value(value, limits):
+    if type(value) is not int:
+        return 100
+    return max(limits[0], min(value, limits[1]))
 
 
 @dataclass(frozen=True)
@@ -34,9 +41,9 @@ class Motion:
 
 MOTIONS = (
     Motion("idle_stand", "站立待机", "待机与切换", 48, "自然站立，轻微呼吸，偶尔眨眼；首尾姿态一致。",
-           "双脚固定，胸肩随呼吸轻微起伏，每轮只轻眨一次眼。"),
+           "双脚固定，胸肩随呼吸轻微起伏，每轮分开轻眨两次眼。"),
     Motion("idle_sit", "坐姿待机", "待机与切换", 48, "坐在地面上、双膝弯曲，轻微呼吸与眨眼；首尾姿态一致。",
-           "双手抱膝，臀部和鞋尖固定，胸肩轻微起伏，每轮只轻眨一次眼。"),
+           "双手抱膝，臀部和鞋尖固定，胸肩轻微起伏，每轮分开轻眨两次眼。"),
     Motion("stand2sit", "站立 → 坐下", "待机与切换", 16, "从自然站立缓缓下蹲，最后抱膝坐在地面。",
            "先屈膝再降低髋部，手臂逐渐抱膝，坐稳时连续两帧减小位移。"),
     Motion("sit2stand", "坐姿 → 站起", "待机与切换", 16, "从抱膝坐姿缓缓起身，最后自然站立。",

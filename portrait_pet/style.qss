@@ -80,3 +80,7 @@ QComboBox QAbstractItemView::item:selected { background:#f0ddcc; color:#663823; 
 QTabWidget::pane { border:none; }
 QTabBar::tab { background:#ede6dc; color:#625246; padding:8px 17px; border:1px solid #ded2c4; border-radius:7px; margin-right:6px; }
 QTabBar::tab:selected { background:#fffaf3; color:#8e4129; border-color:#b8896f; }
+QSlider::groove:horizontal { background:#e4dbce; height:5px; border-radius:2px; }
+QSlider::sub-page:horizontal { background:#ac6347; border-radius:2px; }
+QSlider::handle:horizontal { background:#fffaf3; border:2px solid #a15437; width:12px; margin:-5px 0; border-radius:7px; }
+QSpinBox:disabled { color:#91877c; background:#eee9e1; }
