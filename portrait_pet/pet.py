@@ -6,7 +6,7 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from . import APP_NAME
-from .catalog import (ACTION_INTERVAL, ASSETS, BASE_SIZE, FRAME_MS, MOTIONS,
+from .catalog import (ACTION_INTERVAL, ASSETS, BASE_SIZE, FRAME_MS, MOTIONS, MOTION_BY_KEY,
                       OPACITY_OPTIONS, SCALE_OPTIONS, SWITCH_INTERVAL, TRANSFORM_FRAME_MS)
 from .store import ORIGINAL_OUTFIT
 
@@ -120,7 +120,7 @@ class DesktopPet(QWidget):
         self.action_timer.stop()
         self.switch_timer.stop()
         self.paths["outfit_change"] = frames
-        self.set_sequence("outfit_change", "outfit", TRANSFORM_FRAME_MS)
+        self.set_sequence("outfit_change", "outfit")
 
     def finish_outfit_change(self):
         outfit = self.outfit_change
@@ -221,9 +221,9 @@ class DesktopPet(QWidget):
         self.action_timer.stop()
         self.set_sequence(key, "action")
 
-    def set_sequence(self, key, mode, interval=FRAME_MS):
+    def set_sequence(self, key, mode):
         self.current, self.mode, self.frame = key, mode, 0
-        self.frame_timer.start(interval)
+        self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].frame_ms)
         self.update()
 
     def auto_switch(self):

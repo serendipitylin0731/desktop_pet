@@ -265,8 +265,7 @@ class MotionPage(QWidget):
 
     def update_batch(self):
         keys = self.selected_keys()
-        sheets = sum(MOTION_BY_KEY[key].count // 16 for key in keys)
-        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {sheets} 张" if keys else "可勾选多个动作")
+        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {len(keys)} 张" if keys else "可勾选多个动作")
         self.batch.setEnabled(bool(keys) and bool(self.sprite) and not self.studio.busy)
 
     def refresh_catalog(self):
@@ -350,6 +349,7 @@ class MotionPage(QWidget):
         motion = MOTION_BY_KEY[self.key]
         badge = f"{motion.label} · {len(frames)} 帧" if frames else ("未生成" if self.sprite else "先选用立绘")
         self.motion_badge.setText(badge)
+        self.player.timer.setInterval(motion.frame_ms)
         self.player.set_frames(frames)
 
     def pause(self):

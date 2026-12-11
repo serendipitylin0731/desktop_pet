@@ -3,6 +3,8 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 FRAME_MS = 90
+IDLE_FRAME_MS = 160
+IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
 TRANSFORM_COUNT = 16
 BASE_SIZE = 240
@@ -21,12 +23,20 @@ class Motion:
     direction: str
     timing_hint: str
 
+    @property
+    def is_idle(self):
+        return self.key in ("idle_stand", "idle_sit")
+
+    @property
+    def frame_ms(self):
+        return IDLE_FRAME_MS if self.is_idle else FRAME_MS
+
 
 MOTIONS = (
     Motion("idle_stand", "站立待机", "待机与切换", 48, "自然站立，轻微呼吸，偶尔眨眼；首尾姿态一致。",
-           "双脚贴在原处，只让肩线和胸口轻轻起伏，眨眼分成合眼和睁眼。"),
+           "双脚固定，胸肩随呼吸轻微起伏，每轮只轻眨一次眼。"),
     Motion("idle_sit", "坐姿待机", "待机与切换", 48, "坐在地面上、双膝弯曲，轻微呼吸与眨眼；首尾姿态一致。",
-           "臀部和鞋尖保持原位，抱膝的手随呼吸微动，末帧顺势接回起点。"),
+           "双手抱膝，臀部和鞋尖固定，胸肩轻微起伏，每轮只轻眨一次眼。"),
     Motion("stand2sit", "站立 → 坐下", "待机与切换", 16, "从自然站立缓缓下蹲，最后抱膝坐在地面。",
            "先屈膝再降低髋部，手臂逐渐抱膝，坐稳时连续两帧减小位移。"),
     Motion("sit2stand", "坐姿 → 站起", "待机与切换", 16, "从抱膝坐姿缓缓起身，最后自然站立。",

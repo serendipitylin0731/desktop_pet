@@ -11,6 +11,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSystemTrayIcon
 
+from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS
 from portrait_pet.credentials import encrypted_key, load_key
 from portrait_pet.pet import DesktopPet
 from portrait_pet.seedream import Provider
@@ -293,7 +294,10 @@ class StudioTest(unittest.TestCase):
                     shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
             p.select_motion(key, clip.name)
         self.assertTrue(self.pet.start(p))
+        self.assertEqual(self.pet.frame_timer.interval(), IDLE_FRAME_MS)
+        self.assertEqual(page.player.timer.interval(), FRAME_MS)
         self.pet.play_action("jump")
+        self.assertEqual(self.pet.frame_timer.interval(), FRAME_MS)
         self.pet.auto_switch()
         self.assertTrue(self.pet.pending)
         for _ in range(16):
@@ -302,11 +306,16 @@ class StudioTest(unittest.TestCase):
         for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.current, "idle_sit")
+        page.tree.setCurrentItem(page.items["idle_sit"])
+        self.assertEqual(page.player.timer.interval(), IDLE_FRAME_MS)
+        self.assertEqual(self.pet.frame_timer.interval(), page.player.timer.interval())
         self.assertEqual(len(self.pet.paths[self.pet.current]), 48)
         self.pet.switch_posture()
+        self.assertEqual(self.pet.frame_timer.interval(), FRAME_MS)
         for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.current, "idle_stand")
+        self.assertEqual(self.pet.frame_timer.interval(), IDLE_FRAME_MS)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,3 @@
-import hashlib
 import tempfile
 import threading
 import unittest
@@ -6,9 +5,11 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageDraw
 
-from portrait_pet.catalog import ASSETS, FRAME_MS, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+from portrait_pet.idle import idle_frames
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
 from portrait_pet.seedream import GenerationError, Provider, data_uri
 from portrait_pet.store import Library
@@ -28,6 +29,25 @@ def render_fixture(grid=1, missing=None, background="#f92be3"):
         draw.rectangle((x + 105, y + 169, x + 126 + idx, y + 223), fill="#43332f")
     out = BytesIO()
     img.save(out, "PNG")
+    return out.getvalue()
+
+
+def idle_pair_fixture():
+    sheet = Image.new("RGB", (800, 800), "#ff00ff")
+    draw = ImageDraw.Draw(sheet)
+    for col in (0, 1):
+        x = col * 400
+        draw.rounded_rectangle((x + 135, 290, x + 265, 692), 15, fill="#536d64")
+        draw.ellipse((x + 103, 110, x + 297, 317), fill="#f8ceae")
+        for eye in (x + 163, x + 237):
+            if col:
+                draw.line((eye - 11, 237, eye + 11, 237), fill="#50332f", width=3)
+            else:
+                draw.ellipse((eye - 11, 225, eye + 11, 246), fill="#50332f")
+        # An incidental redraw in the closed key must never move the mouth or shoes.
+        draw.line((x + 189, 277 + 7 * col, x + 211, 277 + 7 * col), fill="#895149", width=3)
+    out = BytesIO()
+    sheet.save(out, "PNG")
     return out.getvalue()
 
 
@@ -81,27 +101,27 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(api.call_args.args[2]), 4)
         self.project.data.update(portraits=[first, next_version], approved=first)
         self.project.save()
-        for key, sheets in (("idle_stand", 3), ("jump", 1)):
+        for key in ("idle_stand", "idle_sit", "jump"):
             motion = MOTION_BY_KEY[key]
-            with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+            sheet = idle_pair_fixture() if motion.is_idle else render_fixture(4)
+            with patch("portrait_pet.workflow.generate", return_value=sheet) as api:
                 version = make_motion(self.project, first, motion, self.config, "动作轻一点", lambda _: None, self.cancelled)
-            self.assertEqual(api.call_count, sheets)
-            self.assertIn("轻一点", api.call_args.args[1])
+            self.assertEqual(api.call_count, 1)
+            prompt, refs = api.call_args.args[1:3]
+            self.assertEqual(len(refs), 2)
+            self.assertIn("轻一点", prompt)
+            self.assertIn(f"{1000 / motion.frame_ms:.1f} 帧/秒", prompt)
+            self.assertIn(f"{motion.count * motion.frame_ms / 1000:.2f} 秒", prompt)
+            self.assertIn(motion.timing_hint, prompt)
             self.project.select_motion(key, version)
             frames = self.project.motion_paths(key)
-            for sheet, call in enumerate(api.call_args_list):
-                prompt, refs = call.args[1:3]
-                self.assertIn(f"{1000 / FRAME_MS:.1f} 帧/秒", prompt)
-                self.assertIn(f"{motion.count * FRAME_MS / 1000:.2f} 秒", prompt)
-                self.assertIn(f"第 {sheet * 16 + 1}–{(sheet + 1) * 16} 帧", prompt)
-                self.assertIn(motion.timing_hint, prompt)
-                anchors = [frames[sheet * 16 - 1]] if sheet else []
-                if sheet and sheet == sheets - 1:
-                    anchors.append(frames[0])
-                self.assertEqual(refs[2:], [data_uri(path.read_bytes(), "png") for path in anchors])
             self.assertEqual(len(frames), motion.count)
             self.assertEqual(frames[-1].name, f"f{motion.count:02}.png")
-            self.assertEqual(len({hashlib.sha256(f.read_bytes()).digest() for f in frames[:16]}), 16)
+            if motion.is_idle:
+                self.check_idle_cycle(frames)
+            else:
+                self.assertIn("第 1–16 帧", prompt)
+                self.assertEqual(len({path.read_bytes() for path in frames}), motion.count)
         with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
             make_transform(self.project, first, next_version, self.config, "保留微笑", lambda _: None, self.cancelled)
         prompt = api.call_args.args[1]
@@ -116,6 +136,34 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(reloaded.portraits(), [next_version, first])
         reloaded.data["approved"] = first
         self.assertEqual(len(reloaded.motion_paths("jump")), 16)
+
+    def check_idle_cycle(self, paths):
+        frames = []
+        for path in paths:
+            with Image.open(path) as im:
+                frames.append(np.array(im))
+        base = frames[0]
+        ys, _ = np.nonzero(base[:, :, 3] > 128)
+        height = ys.max() - ys.min() + 1
+        pivot = ys.min() + round(height * .65)
+        for frame in frames:
+            np.testing.assert_array_equal(frame[pivot:], base[pivot:])
+        # Two identical breaths have exactly one different frame: the brief blink.
+        blinks = [i for i in range(IDLE_BREATH_FRAMES)
+                  if not np.array_equal(frames[i], frames[i + IDLE_BREATH_FRAMES])]
+        self.assertEqual(len(blinks), 1)
+        i = blinks[0]
+        changed = np.any(frames[i] != frames[i + IDLE_BREATH_FRAMES], axis=2)
+        self.assertTrue(np.any(changed))
+        self.assertLess(np.nonzero(changed)[0].max(), ys.min() + height * .28)
+        self.assertFalse(np.array_equal(base, frames[IDLE_BREATH_FRAMES // 2]))
+        self.assertTrue(np.array_equal(frames[-1], frames[1]))
+
+    def test_indistinguishable_eye_keys_are_rejected(self):
+        motion = MOTION_BY_KEY["idle_stand"]
+        pose = portrait_image(render_fixture())
+        with self.assertRaisesRegex(GenerationError, "闭眼"):
+            list(idle_frames(pose, pose, motion))
 
     def test_cancelled_and_incomplete_motion_is_not_published(self):
         self.project.source.write_bytes(render_fixture())
@@ -139,9 +187,8 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(MOTIONS), 23)
         self.assertEqual(sum(m.count for m in MOTIONS), 432)
         for motion in MOTIONS:
-            self.assertEqual(len(geometry[motion.key]), motion.count)
-            for i in range(1, motion.count // 16 + 1):
-                self.assertTrue((ASSETS / "poses" / f"{motion.key}-{i}.jpg").is_file())
+            self.assertEqual(len(geometry[motion.key]), 1 if motion.is_idle else motion.count)
+            self.assertTrue((ASSETS / "poses" / f"{motion.key}-1.jpg").is_file())
 
     def test_waving_guide_matches_requested_hand(self):
         from uuid import uuid4

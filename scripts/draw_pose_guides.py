@@ -42,12 +42,8 @@ def shift(pose, x, y, joints=None):
 
 def motion_pose(key, index, count):
     t = index / (count - 1)
-    base = SIT if key.startswith("sit_") or key == "idle_sit" else STAND
+    base = SIT if key.startswith("sit_") else STAND
     expression = "neutral"
-    if key.startswith("idle_"):
-        expression = "blink" if index in (7, 8, 31, 32) else "neutral"
-        height = math.sin(t * 4 * math.pi) * 1.6
-        return shift(base, 0, height, ("head", "neck", "el", "er", "hl", "hr")), expression
     if key in ("stand2sit", "sit2stand"):
         t = 1 - t if key == "sit2stand" else t
         braced = {**SIT, "hr": (181, 218), "er": (166, 183), "hl": (98, 200)}
@@ -179,6 +175,19 @@ def main():
     geometry = {}
     for motion in MOTIONS:
         geometry[motion.key] = []
+        if motion.is_idle:
+            pose = STAND if motion.key == "idle_stand" else SIT
+            pair = Image.new("RGB", (512, 512), "#ff00ff")
+            for col, expression in enumerate(("neutral", "blink")):
+                frame = figure(pose, expression)
+                box = frame.getbbox()
+                sprite = frame.crop(box)
+                scale = min(210 / sprite.width, 400 / sprite.height)
+                sprite = sprite.resize((round(sprite.width * scale), round(sprite.height * scale)), Image.Resampling.LANCZOS)
+                pair.paste(sprite, (col * 256 + (256 - sprite.width) // 2, 456 - sprite.height), sprite)
+            geometry[motion.key] = [box]
+            pair.save(assets / f"{motion.key}-1.jpg", quality=89, subsampling=0, optimize=True)
+            continue
         for sheet in range(motion.count // 16):
             atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
             right_hand = atlas.copy() if motion.key in ("wave", "sit_wave") else None

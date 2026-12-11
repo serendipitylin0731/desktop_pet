@@ -7,6 +7,7 @@ from uuid import uuid4
 from PIL import Image
 
 from .catalog import ASSETS, TRANSFORM_COUNT
+from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
 from .prompts import motion_prompt, outfit_prompt, portrait_prompt, transform_prompt
 from .seedream import GenerationError, data_uri, generate
@@ -54,9 +55,9 @@ def make_outfit(project, base, outfit_name, provider, note, cancelled):
 
 def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     root = project.assets_for(portrait, motion.key)
-    work = root / f".{uuid4().hex}.building"
-    work.mkdir(parents=True)
     version = uuid4().hex
+    work = root / f".{version}.building"
+    work.mkdir(parents=True)
     try:
         avatar = data_uri(project.portrait(portrait).read_bytes(), "png")
         use_sit = motion.group == "坐姿动作" or motion.key in ("stand2sit", "sit2stand")
@@ -66,31 +67,34 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
         _, stand_top, _, stand_bottom = guides["idle_stand"][0]
         scale = 510 / (stand_bottom - stand_top)
         geometry = guides[motion.key]
-        sheets = motion.count // 16
-        for sheet in range(sheets):
+        if cancelled.is_set():
+            raise Stopped("已停止余下生成。")
+        progress(f"{motion.label} · 正在生成{'睁眼与闭眼关键帧' if motion.is_idle else '动作图'}")
+        guide_name = f"{motion.key}-1"
+        if motion.key in ("wave", "sit_wave") and re.search(r"(?:用|换成|改成)右手|右手(?:轻轻|缓缓|慢慢)?(?:挥|招|摆|抬)", note):
+            guide_name += "-right"
+        guide = ASSETS / "poses" / f"{guide_name}.jpg"
+        images = [avatar, data_uri(guide.read_bytes(), "jpeg")]
+        if sit_uri:
+            images.append(sit_uri)
+        raw = generate(provider, motion_prompt(motion, note, bool(sit_uri)), images, "2048x2048")
+        if cancelled.is_set():
+            raise Stopped("已停止余下生成。")
+        progress(f"{motion.label} · 正在{'对齐眼部并合成呼吸循环' if motion.is_idle else '分离帧与处理透明边缘'}")
+        tiles = atlas_tiles(raw, (2, 1) if motion.is_idle else (4, 4))
+        normalized = []
+        for i, tile in enumerate(tiles):
+            _, top, _, bottom = geometry[0 if motion.is_idle else i]
+            height = round((bottom - top) * scale)
+            baseline = round(595 + (bottom - stand_bottom) * scale)
+            normalized.append(material(tile, height, baseline))
+        frames = idle_frames(normalized[0], normalized[1], motion) if motion.is_idle else normalized
+        for i, frame in enumerate(frames, 1):
             if cancelled.is_set():
                 raise Stopped("已停止余下生成。")
-            progress(f"{motion.label} · 正在生成第 {sheet + 1}/{sheets} 张动作图")
-            guide_name = f"{motion.key}-{sheet + 1}"
-            if motion.key in ("wave", "sit_wave") and re.search(r"(?:用|换成|改成)右手|右手(?:轻轻|缓缓|慢慢)?(?:挥|招|摆|抬)", note):
-                guide_name += "-right"
-            guide = ASSETS / "poses" / f"{guide_name}.jpg"
-            images = [avatar, data_uri(guide.read_bytes(), "jpeg")]
-            if sit_uri:
-                images.append(sit_uri)
-            if sheet:
-                images.append(data_uri((work / f"f{sheet * 16:02}.png").read_bytes(), "png"))
-                if sheet == sheets - 1:
-                    images.append(data_uri((work / "f01.png").read_bytes(), "png"))
-            raw = generate(provider, motion_prompt(motion, sheet, note, bool(sit_uri)), images, "2048x2048")
-            if cancelled.is_set():
-                raise Stopped("已停止余下生成。")
-            progress(f"{motion.label} · 正在分离帧与处理透明边缘")
-            for index, frame in enumerate(atlas_tiles(raw), start=sheet * 16):
-                _, top, _, bottom = geometry[index]
-                target_height = round((bottom - top) * scale)
-                baseline = round(595 + (bottom - stand_bottom) * scale)
-                save_png(material(frame, target_height, baseline), work / f"f{index + 1:02}.png")
+            save_png(frame, work / f"f{i:02}.png")
+        if cancelled.is_set():
+            raise Stopped("已停止余下生成。")
         write_json(work / "generation.json", {"note": note, "model": provider.model, "count": motion.count})
         work.replace(root / version)
     finally:
