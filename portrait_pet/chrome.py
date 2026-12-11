@@ -4,7 +4,8 @@ from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from . import APP_NAME
 from .catalog import ASSETS
-from .widgets import horizontal, label
+from .theme import surface_color
+from .widgets import button, horizontal, label
 
 
 class WindowControl(QPushButton):
@@ -22,7 +23,7 @@ class WindowControl(QPushButton):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.translate(self.width() / 2, self.height() / 2)
-            color = "#ffffff" if self.mark == "close" and self.underMouse() else "#57453c"
+            color = "#ffffff" if self.mark == "close" and self.underMouse() else surface_color("#57453c", "#ddcdbc")
             painter.setPen(QPen(QColor(color), 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             if self.mark == "minimize":
                 painter.drawLine(QPointF(-5, 1), QPointF(5, 1))
@@ -60,12 +61,20 @@ class TitleBar(QWidget):
         self.close_button = WindowControl("close", "关闭", window.close, self)
         left = horizontal(mark, name, self.location, None, spacing=9)
         left.setContentsMargins(17, 0, 0, 0)
-        controls = horizontal(self.minimize, self.maximize, self.close_button, spacing=0)
+        self.theme = button("", window.toggle_theme, "quiet")
+        self.update_theme()
+        controls = horizontal(self.theme, self.minimize, self.maximize, self.close_button, spacing=0)
         layout = horizontal(spacing=0)
         layout.setContentsMargins(0, 0, 4, 0)
         layout.addLayout(left, 1)
         layout.addLayout(controls)
         self.setLayout(layout)
+
+    def update_theme(self):
+        mode = "浅色模式" if self.window.dark else "深色模式"
+        self.theme.setText(mode)
+        self.theme.setAccessibleName("切换到" + mode)
+        self.theme.setToolTip("切换到" + mode)
 
     def set_location(self, text):
         self.location.setText(f"/  {text}" if text else "")

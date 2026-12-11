@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageDraw
 
-from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS, generation_order
 from portrait_pet.idle import idle_frames
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
 from portrait_pet.seedream import GenerationError, Provider, data_uri
@@ -101,14 +101,15 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(api.call_args.args[2]), 4)
         self.project.data.update(portraits=[first, next_version], approved=first)
         self.project.save()
-        for key in ("idle_stand", "idle_sit", "jump"):
+        for key in ("idle_stand", "idle_sit", "jump", "stand2sit"):
             motion = MOTION_BY_KEY[key]
             sheet = idle_pair_fixture() if motion.is_idle else render_fixture(4)
             with patch("portrait_pet.workflow.generate", return_value=sheet) as api:
                 version = make_motion(self.project, first, motion, self.config, "动作轻一点", lambda _: None, self.cancelled)
             self.assertEqual(api.call_count, 1)
             prompt, refs = api.call_args.args[1:3]
-            self.assertEqual(len(refs), 2)
+            self.assertEqual(refs[2:], [data_uri(self.project.motion_paths(dep, first)[0].read_bytes(), "png")
+                                        for dep in motion.dependencies])
             self.assertIn("轻一点", prompt)
             self.assertIn(f"{1000 / motion.frame_ms:.1f} 帧/秒", prompt)
             self.assertIn(f"{motion.count * motion.frame_ms / 1000:.2f} 秒", prompt)
@@ -183,6 +184,18 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(self.project.motion_versions(motion.key), [])
         self.assertEqual(list(self.project.assets_for(version, motion.key).iterdir()), [])
 
+    def test_all_presets_have_posture_dependencies_and_batches_skip_completed(self):
+        for motion in MOTIONS:
+            bases = {"站立动作": ("idle_stand",), "坐姿动作": ("idle_sit",)}
+            required = () if motion.is_idle else bases.get(motion.group, ("idle_stand", "idle_sit"))
+            self.assertEqual(motion.dependencies, required)
+        queued = ["stand2sit", "idle_sit", "jump", "idle_stand"]
+        self.assertEqual(generation_order(queued, {"jump"}, queued, batch=True),
+                         ["idle_stand", "idle_sit", "stand2sit"])
+        self.assertEqual(generation_order(["jump"], {"idle_stand", "jump"}, [], batch=False), ["jump"])
+        with self.assertRaisesRegex(ValueError, "坐姿待机"):
+            generation_order(["stand2sit"], {"idle_stand"}, [], batch=False)
+
     def test_reference_assets_match_catalog(self):
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
@@ -198,7 +211,15 @@ class PipelineTest(unittest.TestCase):
         source = self.project.portrait(sprite)
         source.parent.mkdir(parents=True)
         source.write_bytes(render_fixture())
+        with patch("portrait_pet.workflow.generate") as api:
+            with self.assertRaisesRegex(GenerationError, "坐姿待机"):
+                make_motion(self.project, sprite, MOTION_BY_KEY["sit_wave"], self.config, "", lambda _: None, self.cancelled)
+            api.assert_not_called()
         for key in ("wave", "sit_wave"):
+            dep = MOTION_BY_KEY[key].dependencies[0]
+            with patch("portrait_pet.workflow.generate", return_value=idle_pair_fixture()):
+                version = make_motion(self.project, sprite, MOTION_BY_KEY[dep], self.config, "", lambda _: None, self.cancelled)
+            self.project.select_motion(dep, version, sprite)
             for note, suffix in (("挥手幅度轻一些", ""), ("右手轻轻挥动", "-right")):
                 with self.subTest(key=key, note=note):
                     motion = MOTION_BY_KEY[key]

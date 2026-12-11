@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from PIL import Image
 
-from .catalog import ASSETS, TRANSFORM_COUNT
+from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
 from .prompts import motion_prompt, outfit_prompt, portrait_prompt, transform_prompt
@@ -60,9 +60,12 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     work.mkdir(parents=True)
     try:
         avatar = data_uri(project.portrait(portrait).read_bytes(), "png")
-        use_sit = motion.group == "坐姿动作" or motion.key in ("stand2sit", "sit2stand")
-        sit = project.motion_paths("idle_sit", portrait) if use_sit else []
-        sit_uri = data_uri(sit[0].read_bytes(), "png") if sit else ""
+        anchors = []
+        for key in motion.dependencies:
+            paths = project.motion_paths(key, portrait)
+            if not paths:
+                raise GenerationError(f"缺少这套服装的「{MOTION_BY_KEY[key].label}」，请先完成依赖动作。")
+            anchors.append(data_uri(paths[0].read_bytes(), "png"))
         guides = json.loads((ASSETS / "poses" / "geometry.json").read_text(encoding="utf-8"))
         _, stand_top, _, stand_bottom = guides["idle_stand"][0]
         scale = 510 / (stand_bottom - stand_top)
@@ -75,9 +78,8 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
             guide_name += "-right"
         guide = ASSETS / "poses" / f"{guide_name}.jpg"
         images = [avatar, data_uri(guide.read_bytes(), "jpeg")]
-        if sit_uri:
-            images.append(sit_uri)
-        raw = generate(provider, motion_prompt(motion, note, bool(sit_uri)), images, "2048x2048")
+        images.extend(anchors)
+        raw = generate(provider, motion_prompt(motion, note), images, "2048x2048")
         if cancelled.is_set():
             raise Stopped("已停止余下生成。")
         progress(f"{motion.label} · 正在{'对齐眼部并合成呼吸循环' if motion.is_idle else '分离帧与处理透明边缘'}")

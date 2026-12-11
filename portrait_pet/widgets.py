@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListView
                                QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS
+from .theme import surface_color
 
 
 def label(text, style="", *, wrap=False):
@@ -122,9 +123,9 @@ class GenerationSpinner(QWidget):
         ring = QRectF(self.rect()).adjusted(3, 3, -3, -3)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(QPen(QColor("#dfd4c7"), 2))
+            painter.setPen(QPen(surface_color("#dfd4c7", "#665449"), 2))
             painter.drawEllipse(ring)
-            painter.setPen(QPen(QColor("#9e482b"), 2.5, Qt.SolidLine, Qt.RoundCap))
+            painter.setPen(QPen(surface_color("#9e482b", "#df9673"), 2.5, Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(ring, self.angle * 16, 112 * 16)
 
 
@@ -195,11 +196,11 @@ class Artboard(QWidget):
             clip = QPainterPath()
             clip.addRoundedRect(surface, 10, 10)
             painter.setClipPath(clip)
-            painter.fillRect(surface, QColor("#f4f0e8" if self.checker else "#eee8de"))
+            painter.fillRect(surface, surface_color("#f4f0e8", "#302b27") if self.checker else surface_color("#eee8de", "#352e28"))
             if self.checker:
                 tile = 16
                 painter.setPen(Qt.NoPen)
-                painter.setBrush(QColor("#eae4d9"))
+                painter.setBrush(surface_color("#eae4d9", "#3a322c"))
                 for y in range(0, self.height(), tile):
                     offset = (y // tile % 2) * tile
                     for x in range(offset, self.width(), tile * 2):
@@ -210,7 +211,7 @@ class Artboard(QWidget):
                 centered = QRectF((self.width()-50)/2, self.height()/2-53, 50, 50)
                 painter.drawPixmap(centered, self.logo, QRectF(self.logo.rect()))
                 painter.setOpacity(1.0)
-                painter.setPen(QColor("#6e6258"))
+                painter.setPen(surface_color("#6e6258", "#c4b4a4"))
                 painter.drawText(QRectF(16, self.height()/2+12, self.width()-32, 44), Qt.AlignHCenter | Qt.TextWordWrap, self.empty)
             else:
                 fit = self.pixmap.size().scaled(self.size() - QSize(14, 14), Qt.KeepAspectRatio)
@@ -219,7 +220,7 @@ class Artboard(QWidget):
                 if not self.overlay.isNull():
                     painter.drawImage(self.target, self.overlay)
             painter.setClipping(False)
-            painter.setPen(QPen(QColor("#e1d8ca"), 1))
+            painter.setPen(QPen(surface_color("#e1d8ca", "#594b40"), 1))
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(surface, 10, 10)
 

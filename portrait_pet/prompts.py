@@ -31,7 +31,7 @@ def playback_timing(frame_ms, count):
             "一格只推进一个帧间隔，行末到下一行首格也沿同一轨迹衔接。")
 
 
-def motion_prompt(motion, note, has_sit):
+def motion_prompt(motion, note):
     if motion.is_idle:
         pose = "正面自然站立，双脚着地" if motion.key == "idle_stand" else "正面坐在地面，双手轻抱弯曲的膝盖"
         return (
@@ -58,8 +58,10 @@ def motion_prompt(motion, note, has_sit):
         "只有参与动作的关节和衣摆随之移动。"
         f"动作：{motion.direction} 节奏参考：{motion.timing_hint}"
     )
-    if has_sit:
-        prompt += " 图3提供同一角色的抱膝坐姿，坐姿阶段沿用。"
+    for number, key in enumerate(motion.dependencies, 3):
+        pose = "抱膝坐姿" if key == "idle_sit" else "自然站姿"
+        prompt += f" 图{number}是当前服装已完成的{pose}，对应姿势沿用它的人物比例、着地点和轮廓。"
+
     if motion.key in ("wave", "sit_wave"):
         resting = "膝上" if motion.key == "sit_wave" else "身侧"
         prompt += (f" 图2赭色前臂标识整套动作唯一挥动的手，它在每格都在画面同一侧。另一只手全程放在{resting}。"

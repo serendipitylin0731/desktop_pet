@@ -35,6 +35,14 @@ class Motion:
         return self.key in ("idle_stand", "idle_sit")
 
     @property
+    def dependencies(self):
+        if self.is_idle:
+            return ()
+        if self.key in ("stand2sit", "sit2stand"):
+            return ("idle_stand", "idle_sit")
+        return ("idle_sit",) if self.group == "坐姿动作" else ("idle_stand",)
+
+    @property
     def frame_ms(self):
         return IDLE_FRAME_MS if self.is_idle else FRAME_MS
 
@@ -88,3 +96,23 @@ MOTIONS = (
            "先把手肘落到膝上，再让脸颊逐渐靠向手掌，松手时逆向回正。"),
 )
 MOTION_BY_KEY = {motion.key: motion for motion in MOTIONS}
+
+
+def generation_order(requested, completed, queued, *, batch):
+    """Return a unique dependency-first plan, retaining explicit single-action revisions."""
+    plan = []
+
+    def add(key):
+        if key in plan:
+            return
+        for dep in MOTION_BY_KEY[key].dependencies:
+            if dep not in completed:
+                if dep not in queued:
+                    raise ValueError(f"制作「{MOTION_BY_KEY[key].label}」前，请先勾选或完成「{MOTION_BY_KEY[dep].label}」。")
+                add(dep)
+        plan.append(key)
+
+    for key in requested:
+        if not batch or key not in completed:
+            add(key)
+    return plan

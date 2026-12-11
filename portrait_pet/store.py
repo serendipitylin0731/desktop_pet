@@ -197,6 +197,23 @@ class Project:
         versions = [x for x in folder.iterdir() if valid_id(x.name) and (x / "generation.json").is_file()]
         return sorted(versions, key=lambda x: (x / "generation.json").stat().st_mtime_ns, reverse=True)
 
+    def playback_enabled(self, sprite, key):
+        return key not in self.data.get("muted_motions", {}).get(sprite, ())
+
+    def set_playback(self, sprite, key, enabled):
+        if key not in MOTION_BY_KEY or not valid_id(sprite):
+            raise ValueError("请选择有效的服装和动作。")
+        with self._write_guard:
+            settings = dict(self.data.get("muted_motions", {}))
+            muted = set(settings.get(sprite, ()))
+            if enabled:
+                muted.discard(key)
+            else:
+                muted.add(key)
+            settings[sprite] = sorted(muted)
+            write_json(self.meta, {**self.data, "muted_motions": settings})
+            self.data["muted_motions"] = settings
+
     def motion_paths(self, action, sprite=None):
         sprite = sprite or self.approved
         if not sprite:

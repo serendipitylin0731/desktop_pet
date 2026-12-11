@@ -20,7 +20,7 @@ from portrait_pet.seedream import Provider
 from portrait_pet.store import Library, ORIGINAL_OUTFIT, write_json
 from portrait_pet.studio import Studio
 from portrait_pet.workflow import Stopped
-from test_pipeline import render_fixture
+from test_pipeline import idle_pair_fixture, render_fixture
 
 
 class StudioTest(unittest.TestCase):
@@ -126,6 +126,18 @@ class StudioTest(unittest.TestCase):
         ui.set_stage(1)
         self.assertEqual(ui.motion_page.note.toPlainText(), "")
 
+    def test_theme_switch_is_persistent_and_preserves_the_open_view(self):
+        ui = self.ui
+        ui.chrome.theme.click()
+        self.assertTrue(self.app.property("darkTheme"))
+        self.assertEqual(Library(self.base).settings["theme"], "dark")
+        self.add_pet()
+        current = ui.stack.currentWidget()
+        ui.chrome.theme.click()
+        self.assertFalse(self.app.property("darkTheme"))
+        self.assertIs(ui.stack.currentWidget(), current)
+        self.assertEqual(self.library.settings["theme"], "light")
+
     def test_thumbnail_jobs_cannot_overwrite_a_new_timeline(self):
         self.add_pet()
         self.ui.set_stage(1)
@@ -216,20 +228,31 @@ class StudioTest(unittest.TestCase):
         page = ui.motion_page
         jump, nod = page.items["jump"], page.items["nod"]
         page.tree.setCurrentItem(jump)
-        self.assertTrue(jump.icon(1).isNull())
+        self.assertTrue(jump.icon(0).isNull())
+        QTest.keyClick(page.tree, Qt.Key_Space)
+        self.assertEqual(page.selected_keys(), [])
+        self.assertFalse(page.submit.isEnabled())
+        page.items["idle_stand"].setCheckState(0, Qt.Checked)
+        self.assertTrue(page.submit.isEnabled())
         QTest.keyClick(page.tree, Qt.Key_Space)
         nod.setCheckState(0, Qt.Checked)
-        self.assertEqual(page.selected_keys(), ["jump", "nod"])
-        with patch("portrait_pet.workflow.generate", side_effect=[render_fixture(4), RuntimeError("模拟失败")]):
+        self.assertEqual(page.selected_keys(), ["idle_stand", "jump", "nod"])
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4), RuntimeError("模拟失败")]):
             page.batch.click()
             self.wait_job()
         self.assertEqual(page.selected_keys(), ["nod"])
-        ring = jump.icon(1)
+        ring = jump.icon(0)
         self.assertFalse(ring.pixmap(20, 20).isNull())
         self.assertEqual(ring.pixmap(20, 20, QIcon.Selected).toImage(), ring.pixmap(20, 20).toImage())
-        self.assertTrue(nod.icon(1).isNull())
+        self.assertTrue(nod.icon(0).isNull())
         QTest.keyClick(page.tree, Qt.Key_Space)
-        self.assertIn("jump", page.selected_keys())
+        self.assertNotIn("jump", page.selected_keys())
+        self.assertIsNone(jump.data(0, Qt.CheckStateRole))
+        self.assertFalse(jump.flags() & Qt.ItemIsUserCheckable)
+        self.assertTrue(page.submit.isEnabled())
+        with patch("portrait_pet.studio.make_motion") as make:
+            ui.submit_motions(["jump"], batch=True)
+            make.assert_not_called()
         self.assertEqual(jump.data(0, Qt.AccessibleDescriptionRole), "已生成")
         self.assertEqual(page.player.timeline.count(), 16)
         page.player.next.click()
@@ -266,6 +289,16 @@ class StudioTest(unittest.TestCase):
         for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.mode, "idle")
+        self.pet.play_action("jump")
+        page.play_buttons["jump"].click()
+        self.assertEqual(self.pet.mode, "idle")
+        self.assertFalse(self.pet.actions())
+        self.assertFalse(Library(self.base).lookup(p.id).playback_enabled(p.approved, "jump"))
+        self.assertEqual(len(page.player.frames), 16)
+        self.pet.play_action("jump")
+        self.assertEqual(self.pet.mode, "idle")
+        page.play_buttons["jump"].click()
+        self.assertTrue(self.pet.actions())
         ui.desktop_page.stop.click()
         self.assertFalse(self.pet.isVisible())
         self.assertFalse(self.pet.tray.isVisible())
@@ -310,7 +343,8 @@ class StudioTest(unittest.TestCase):
         motion = ui.motion_page
         motion.outfits.setCurrentIndex(motion.outfits.findData(outfit.id))
         motion.tree.setCurrentItem(motion.items["wave"])
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
+        motion.items["idle_stand"].setCheckState(0, Qt.Checked)
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
             motion.submit.click()
             self.wait_job()
         self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
@@ -455,7 +489,12 @@ class StudioTest(unittest.TestCase):
         ui.portrait_page.approve.click()
         page = ui.motion_page
         page.tree.setCurrentItem(page.items["jump"])
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
+        page.items["idle_sit"].setCheckState(0, Qt.Checked)
+        page.items["idle_stand"].setCheckState(0, Qt.Checked)
+        page.items["stand2sit"].setCheckState(0, Qt.Checked)
+        page.items["idle_sit"].setCheckState(0, Qt.Unchecked)
+        self.assertEqual(page.selected_keys(), ["idle_stand"])
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
             page.submit.click()
             self.wait_job()
         clip = p.motion_paths("jump")[0].parent
@@ -490,6 +529,15 @@ class StudioTest(unittest.TestCase):
             self.pet.advance()
         self.assertEqual(self.pet.current, "idle_stand")
         self.assertEqual(self.pet.frame_timer.interval(), IDLE_FRAME_MS)
+        page.play_buttons["stand2sit"].click()
+        self.pet.switch_posture()
+        self.assertEqual(self.pet.current, "idle_sit")
+        page.play_buttons["idle_sit"].click()
+        self.assertEqual(self.pet.current, "idle_stand")
+        self.assertFalse(self.pet.switch_timer.isActive())
+        page.play_buttons["idle_stand"].click()
+        self.assertEqual(self.pet.playing_frames, [p.portrait(p.approved)])
+        self.assertTrue(p.playback_enabled(uuid4().hex, "idle_stand"))
 
 
 if __name__ == "__main__":

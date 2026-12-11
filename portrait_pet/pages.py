@@ -1,7 +1,7 @@
 from functools import partial
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, Slot
-from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -165,8 +165,8 @@ class MotionPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         sidebar, side_layout = card("动作预设")
-        sidebar.setMinimumWidth(210)
-        sidebar.setMaximumWidth(260)
+        sidebar.setMinimumWidth(326)
+        sidebar.setMaximumWidth(356)
         ring_path = str(ASSETS / "motion-generated.svg")
         self.generated_icon = QIcon(ring_path)
         self.generated_icon.addFile(ring_path, QSize(), QIcon.Selected)
@@ -183,7 +183,7 @@ class MotionPage(QWidget):
         self.tree = QTreeWidget()
         self.tree.setObjectName("motionCatalog")
         self.tree.setAccessibleName("动作预设")
-        self.tree.setHeaderHidden(True)
+        self.tree.setHeaderLabels(["批量制作", "桌面播放"])
         self.tree.setIndentation(13)
         self.tree.setUniformRowHeights(True)
         self.tree.setColumnCount(2)
@@ -193,14 +193,12 @@ class MotionPage(QWidget):
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setMinimumSectionSize(24)
         header.setSectionResizeMode(1, QHeaderView.Fixed)
-        header.resizeSection(1, 32)
+        header.resizeSection(1, 80)
         self.tree.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.tree.setMinimumHeight(228)
-        palette = self.tree.palette()
-        palette.setColor(QPalette.Highlight, QColor("#f5e4d7"))
-        palette.setColor(QPalette.HighlightedText, QColor("#6b3422"))
-        self.tree.setPalette(palette)
         self.items = {}
+        self.play_buttons = {}
+        self.generated = set()
         groups = {}
         for motion in MOTIONS:
             if motion.group not in groups:
@@ -215,11 +213,17 @@ class MotionPage(QWidget):
             item.setCheckState(0, Qt.Unchecked)
             item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.items[motion.key] = item
+            play = button("未生成", style="playback")
+            play.setCheckable(True)
+            play.setAccessibleName(f"{motion.group} · {motion.label}桌面播放")
+            play.toggled.connect(partial(self.toggle_playback, motion.key))
+            self.tree.setItemWidget(item, 1, play)
+            self.play_buttons[motion.key] = play
         self.tree.expandAll()
         self.tree.currentItemChanged.connect(self.choose_action)
         self.tree.itemChanged.connect(self.update_batch)
         side_layout.addWidget(self.tree, 1)
-        self.batch = button("生成勾选动作", lambda: studio.submit_motions(self.selected_keys()), "primary")
+        self.batch = button("生成勾选动作", lambda: studio.submit_motions(self.selected_keys(), batch=True), "primary")
         self.batch_hint = label("可勾选多个动作", "small", wrap=True)
         side_layout.addWidget(self.batch_hint)
         side_layout.addWidget(self.batch)
@@ -278,38 +282,90 @@ class MotionPage(QWidget):
         self.choose_action(self.tree.currentItem())
 
     def selected_keys(self):
-        return [key for key, item in self.items.items() if item.checkState(0) == Qt.Checked]
+        return [key for key, item in self.items.items() if key not in self.generated and item.checkState(0) == Qt.Checked]
 
     def update_batch(self):
+        sprite = self.sprite
+        busy = self.studio.busy
+        available = set(self.generated)
+        with QSignalBlocker(self.tree):
+            for motion in MOTIONS:
+                key = motion.key
+                item = self.items[key]
+                flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+                missing = [MOTION_BY_KEY[d].label for d in motion.dependencies if d not in available]
+                reason = "请先勾选或完成" + "、".join(missing) if missing else ""
+                if key in self.generated:
+                    item.setData(0, Qt.CheckStateRole, None)
+                else:
+                    if missing or not sprite:
+                        item.setCheckState(0, Qt.Unchecked)
+                    elif not busy:
+                        flags |= Qt.ItemIsUserCheckable
+                    if item.checkState(0) == Qt.Checked:
+                        available.add(key)
+                item.setFlags(flags)
+                item.setToolTip(0, reason or ("已生成，可单独修改" if key in self.generated else motion.label))
         keys = self.selected_keys()
-        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {len(keys)} 张" if keys else "可勾选多个动作")
-        self.batch.setEnabled(bool(keys) and bool(self.sprite) and not self.studio.busy)
+        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {len(keys)} 张" if keys else "先勾选所需的待机，再勾选动作")
+        self.batch.setEnabled(bool(keys and sprite) and not busy)
+        if self.key:
+            motion = MOTION_BY_KEY[self.key]
+            missing = [d for d in motion.dependencies if d not in self.generated]
+            needed = [MOTION_BY_KEY[d].label for d in missing]
+            dependency = "依赖：" + "、".join(MOTION_BY_KEY[d].label for d in motion.dependencies) if motion.dependencies else "依赖：已选用的服装立绘"
+            self.direction.setText(f"{motion.label} · {motion.direction}  {dependency}")
+            can_submit = bool(sprite) and all(d in keys for d in missing)
+            self.submit.setEnabled(can_submit and not busy)
+            self.submit.setToolTip("请先勾选或完成" + "、".join(needed) if not can_submit and missing else "")
+            self.submit.setText(f"生成依赖及当前动作（{1 + len(missing)} 项）" if can_submit and missing else "生成当前动作")
 
     def refresh_catalog(self):
         p, busy = self.studio.project, self.studio.busy
         sprite = self.sprite
         self.outfits.setEnabled(bool(sprite) and not busy)
+        self.generated = {m.key for m in MOTIONS if sprite and p.motion_paths(m.key, sprite)}
         with QSignalBlocker(self.tree):
-            for motion in MOTIONS:
-                available = bool(sprite and p.motion_paths(motion.key, sprite))
-                self.set_generated(motion.key, available)
+            for key in self.items:
+                self.update_row(key, sprite)
         self.note.setEnabled(bool(sprite) and not busy)
-        self.submit.setEnabled(bool(sprite and self.key) and not busy)
         self.actions.setEnabled(self.actions.count() > 0 and not busy)
         self.update_batch()
 
-    def set_generated(self, key, generated):
+    def update_row(self, key, sprite):
+        done = key in self.generated
         item = self.items[key]
-        status = "已生成" if generated else "未生成"
-        item.setIcon(1, self.generated_icon if generated else QIcon())
-        item.setToolTip(1, status)
-        item.setData(0, Qt.AccessibleDescriptionRole, status)
+        item.setIcon(0, self.generated_icon if done else QIcon())
+        if not done and item.data(0, Qt.CheckStateRole) is None:
+            item.setCheckState(0, Qt.Unchecked)
+        item.setData(0, Qt.AccessibleDescriptionRole, "已生成" if done else "未生成")
+        play = self.play_buttons[key]
+        enabled = done and self.studio.project.playback_enabled(sprite, key)
+        with QSignalBlocker(play):
+            play.setChecked(enabled)
+        play.setText(("开启" if enabled else "关闭") if done else "未生成")
+        play.setToolTip("允许桌宠播放此动作" if done else "生成后可设置桌面播放")
+        play.setEnabled(done and not self.studio.busy)
+
+    def toggle_playback(self, key, enabled):
+        project, sprite = self.studio.project, self.sprite
+        if key not in self.generated or self.studio.busy:
+            return
+        try:
+            project.set_playback(sprite, key, enabled)
+        except (OSError, ValueError) as error:
+            self.studio.status(f"无法保存播放设置。{error}", True)
+        with QSignalBlocker(self.tree):
+            self.update_row(key, sprite)
+        pet = self.studio.pet
+        if pet.project is project and pet.sprite == sprite:
+            pet.refresh_assets()
 
     @Slot(str)
     def motion_saved(self, key):
+        self.generated.add(key)
         with QSignalBlocker(self.tree):
-            self.set_generated(key, True)
-            self.items[key].setCheckState(0, Qt.Unchecked)
+            self.update_row(key, self.sprite)
         self.update_batch()
 
     def choose_action(self, current, *_):
@@ -317,7 +373,6 @@ class MotionPage(QWidget):
             return
         self.key = current.data(0, Qt.UserRole)
         motion = MOTION_BY_KEY[self.key]
-        self.direction.setText(f"{motion.label} · {motion.direction}")
         self.note.setPlaceholderText(f"可选，例如：{motion.timing_hint}")
         with QSignalBlocker(self.note):
             self.note.setPlainText(self.draft(self.key))
@@ -477,12 +532,12 @@ class DesktopPage(QWidget):
         self.tray.setPixmap(icon.pixmap(38, 38))
         available = {m.key for m in MOTIONS if sprite and p.motion_paths(m.key, sprite)}
         count = len(available)
-        can_sit = bool(self.studio.pet.paths.get("idle_sit")) if current else "idle_sit" in available
+        can_sit = bool(self.studio.pet.paths.get("idle_sit")) if current else "idle_sit" in available and p.playback_enabled(sprite, "idle_sit")
         outfit_id = self.studio.pet.outfit_id if current else p.desktop_outfit().id
         can_change = bool(sprite and p.other_outfits(outfit_id, sprite))
         hints = ["每次等待在平均值上下浮动 20%。"]
         if not can_sit:
-            hints.append("生成当前服装的坐姿待机后可调整换姿。")
+            hints.append("生成并开启当前服装的坐姿待机后可调整换姿。")
         if not can_change:
             hints.append("有两套可穿服装后可调整换装。")
         self.interval_hint.setText("".join(hints))

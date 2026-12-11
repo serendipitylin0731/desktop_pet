@@ -23,11 +23,10 @@ analysis = Analysis(
     [str(root / "main.py")],
     pathex=[str(root)],
     datas=[(str(root / "assets"), "assets"),
-           (str(root / "portrait_pet" / "style.qss"), "portrait_pet"),
+           (str(root / "portrait_pet" / "*.qss"), "portrait_pet"),
            (str(root / "THIRD_PARTY.md"), "licenses"),
            (str(root / "installer" / "licenses"), "licenses/Qt"), *license_files],
-    # The installed program receives its shell identity from the Inno shortcut.
-    excludes=["tkinter", "matplotlib", "pytest", "win32com", "pythoncom"],
+    excludes=["tkinter", "matplotlib", "pytest"],
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True, name="YingPetStudio", console=False,

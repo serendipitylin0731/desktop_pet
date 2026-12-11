@@ -9,6 +9,38 @@ from portrait_pet import windows_host
 
 
 class WindowsHostTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows Shell shortcuts")
+    def test_repairs_only_our_pinned_and_implicit_shortcuts(self):
+        import pythoncom
+        from win32com.propsys import propsys, pscon
+        from win32com.shell import shell
+        from portrait_pet import APP_NAME
+        from portrait_pet.application import refresh_taskbar_shortcuts, workspace_icon
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+            root = Path(tmp)
+            icon = workspace_icon()
+            app_id = "YingPetStudio.Workspace"
+            other_icon = str(root / "old.ico")
+            for parent, name, identity in (("TaskBar", "pinned", app_id), ("ImplicitAppShortcuts/group", APP_NAME, app_id),
+                                           ("TaskBar", "other", "Other.App")):
+                path = root / parent / (name + ".lnk")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER,
+                                                  shell.IID_IShellLink)
+                link.SetPath(sys.executable)
+                link.SetArguments("keep-original-arguments")
+                link.SetIconLocation(other_icon, 0)
+                store = link.QueryInterface(propsys.IID_IPropertyStore)
+                store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(identity, pythoncom.VT_LPWSTR))
+                store.Commit()
+                link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(path), 0)
+            refresh_taskbar_shortcuts(root, app_id, icon)
+            for path in root.rglob("*.lnk"):
+                link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path))
+                self.assertEqual(link.GetIconLocation(), (other_icon if path.stem == "other" else str(icon), 0))
+                self.assertEqual(link.GetArguments(), "keep-original-arguments")
+
     def test_launch_routes_workspace_and_existing_library_to_windows(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "checkout"

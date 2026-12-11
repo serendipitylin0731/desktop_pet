@@ -1,5 +1,5 @@
 ﻿#define Product "宠映工坊"
-#define Version "1.1.5"
+#define Version "1.1.6"
 #define Exe "YingPetStudio.exe"
 #ifndef BundleDir
   #define BundleDir "..\dist\YingPetStudio"
@@ -50,8 +50,8 @@ Type: files; Name: "{autoprograms}\映宠工坊.lnk"; Check: IsStudioShortcut('{
 Type: files; Name: "{autodesktop}\映宠工坊.lnk"; Check: IsStudioShortcut('{autodesktop}\映宠工坊.lnk')
 
 [Icons]
-Name: "{autoprograms}\{#Product}"; Filename: "{app}\{#Exe}"; AppUserModelID: "YingPetStudio.App"
-Name: "{autodesktop}\{#Product}"; Filename: "{app}\{#Exe}"; AppUserModelID: "YingPetStudio.App"; Tasks: desktopicon
+Name: "{autoprograms}\{#Product}"; Filename: "{app}\{#Exe}"; IconFilename: "{app}\{#Exe}"; IconIndex: 0; AppUserModelID: "YingPetStudio.App"
+Name: "{autodesktop}\{#Product}"; Filename: "{app}\{#Exe}"; IconFilename: "{app}\{#Exe}"; IconIndex: 0; AppUserModelID: "YingPetStudio.App"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "YingPetStudio"; ValueData: """{app}\{#Exe}"" --startup"; Flags: uninsdeletevalue; Tasks: autostart

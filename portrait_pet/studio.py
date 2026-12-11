@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
                                QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import APP_NAME
-from .catalog import ASSETS, MOTION_BY_KEY
+from .catalog import ASSETS, MOTION_BY_KEY, generation_order
 from .chrome import TitleBar
 from .console import ConsoleLoadingPage, load_console_portrait
 from .credentials import encrypted_key, load_key
@@ -17,6 +17,7 @@ from .imaging import load_photo, save_png
 from .pages import DesktopPage, MotionPage, PortraitPage
 from .seedream import DEFAULT_MODELS, Provider, environment_config
 from .store import ORIGINAL_OUTFIT
+from .theme import apply_theme
 from .wardrobe import WardrobePage
 from .widgets import Artboard, GenerationSpinner, button, combo, horizontal, label
 from .worker import Worker
@@ -31,7 +32,10 @@ class Studio(QMainWindow):
 
     def __init__(self, library, pet):
         super().__init__()
+        self.apply_taskbar_identity = None
         self.library = library
+        self.dark = library.settings.get("theme") == "dark"
+        apply_theme(self.dark)
         self.pet = pet
         self.thread = None
         self.worker = None
@@ -403,9 +407,18 @@ class Studio(QMainWindow):
         self.set_stage(1)
         self.status("已选用立绘。可制作动作、添加服装或部署到桌面。")
 
-    def submit_motions(self, keys):
-        p, portrait = self.project, self.motion_page.sprite
-        if self.busy or not portrait or not keys or not self.check_provider():
+    def submit_motions(self, keys, *, batch=False):
+        page = self.motion_page
+        p, portrait = self.project, page.sprite
+        if self.busy or not portrait or not keys:
+            return
+        completed = {key for key in MOTION_BY_KEY if p.motion_paths(key, portrait)}
+        try:
+            keys = generation_order(keys, completed, page.selected_keys(), batch=batch)
+        except ValueError as error:
+            self.status(str(error), True)
+            return
+        if not keys or not self.check_provider():
             return
         drafts = {key: self.motion_page.draft(key).strip() for key in keys}
         if any(len(note) > 300 for note in drafts.values()):
@@ -606,6 +619,17 @@ class Studio(QMainWindow):
             self.pet.refresh_icon()
         self.desktop_page.refresh()
 
+    def toggle_theme(self):
+        dark = not self.dark
+        try:
+            self.library.set("theme", "dark" if dark else "light")
+        except OSError as error:
+            self.status(f"无法保存显示模式。{error}", True)
+            return
+        self.dark = dark
+        apply_theme(dark)
+        self.chrome.update_theme()
+
     def open(self):
         if self.isMinimized():
             self.showNormal()
@@ -620,6 +644,11 @@ class Studio(QMainWindow):
             self.cancel_job()
         else:
             QApplication.quit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.apply_taskbar_identity:
+            self.apply_taskbar_identity(self)
 
     def closeEvent(self, event):
         if self.busy and self.pet.project is None:

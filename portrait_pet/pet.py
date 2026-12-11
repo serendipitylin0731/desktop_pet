@@ -233,7 +233,8 @@ class DesktopPet(QWidget):
                 self.switch_outfit(random.choice(choices).id)
 
     def load_motion_paths(self):
-        self.paths = {motion.key: self.project.motion_paths(motion.key, self.sprite) for motion in MOTIONS}
+        self.paths = {m.key: self.project.motion_paths(m.key, self.sprite)
+                      if self.project.playback_enabled(self.sprite, m.key) else [] for m in MOTIONS}
         if not self.paths["idle_stand"]:
             self.paths["idle_stand"] = [self.project.portrait(self.sprite)]
 
@@ -250,6 +251,14 @@ class DesktopPet(QWidget):
                 self.resume_idle()
                 return
             self.playing_frames = self.paths[self.current]
+        elif self.mode in ("action", "transition"):
+            posture = self.state
+            if self.mode == "transition":
+                posture = "sit" if self.current == "stand2sit" else "stand"
+            if not self.paths[self.current] or (posture == "sit" and not self.paths["idle_sit"]):
+                self.state = posture
+                self.resume_idle()
+                return
         for kind in self.timers:
             self.schedule(kind, restart=False)
 
