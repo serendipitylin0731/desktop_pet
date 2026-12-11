@@ -41,6 +41,27 @@ class WindowsHostTest(unittest.TestCase):
                 self.assertEqual(link.GetIconLocation(), (other_icon if path.stem == "other" else str(icon), 0))
                 self.assertEqual(link.GetArguments(), "keep-original-arguments")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows startup registration")
+    def test_startup_registry_round_trip(self):
+        import winreg
+        from uuid import uuid4
+        from portrait_pet import startup
+        name = "Software\\YingPetStudio-test-" + uuid4().hex
+        with patch.object(startup, "RUN_KEY", name), tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "宠物 素材库"
+            try:
+                self.assertFalse(startup.enabled())
+                startup.configure(folder, True)
+                self.assertTrue(startup.enabled())
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, name) as key:
+                    value = winreg.QueryValueEx(key, startup.VALUE)[0]
+                self.assertIn("--startup", value)
+                self.assertIn(str(folder), value)
+                startup.configure(folder, False)
+                self.assertFalse(startup.enabled())
+            finally:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, name)
+
     def test_launch_routes_workspace_and_existing_library_to_windows(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "checkout"

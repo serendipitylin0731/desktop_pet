@@ -5,6 +5,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from .catalog import ASSETS
+from .store import ORIGINAL_OUTFIT
 from .widgets import GenerationSpinner, label, selection_overlay
 
 
@@ -18,13 +19,14 @@ class ConsolePortrait:
     note: str
 
 
-def load_console_portrait(project):
-    versions = project.portraits()
-    approved = project.approved
+def load_console_portrait(project, outfit_id=ORIGINAL_OUTFIT):
+    source, selection = project.photo_paths(outfit_id)
+    versions = project.outfit_versions(outfit_id)
+    approved = project.outfit(outfit_id).sprite
     selected = approved if approved in versions else next(iter(versions), None)
-    photo = QImage(str(project.source)) if project.source.is_file() else QImage()
+    photo = QImage(str(source)) if source.is_file() else QImage()
     return ConsolePortrait(
-        photo, selection_overlay(project.selection, photo.size()), versions, approved,
+        photo, selection_overlay(selection, photo.size()), versions, approved,
         QImage(str(project.portrait(selected))) if selected else QImage(),
         project.portrait_info(selected).get("note", "") if selected else "",
     )

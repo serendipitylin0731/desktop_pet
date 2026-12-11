@@ -51,3 +51,6 @@ QTabBar::tab:selected { background:#51382b; color:#ffd1ad; border-color:#a27453;
 QSlider::groove:horizontal { background:#584a3e; }
 QSlider::sub-page:horizontal { background:#c28160; }
 QSlider::handle:horizontal { background:#edc4a7; border-color:#bd7b59; }
+
+QDialog#studioDialog { border:1px solid #695648; }
+QTreeWidget#motionCatalog::item:hover:!selected { background:transparent; }

@@ -10,10 +10,11 @@ from unittest.mock import patch
 from PySide6.QtCore import QEvent, QEventLoop, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QHelpEvent, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip
 
 from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY
 from portrait_pet.console import load_console_portrait
+from portrait_pet.dialogs import StudioDialog, ask_name
 from portrait_pet.credentials import encrypted_key, load_key
 from portrait_pet.pet import DesktopPet
 from portrait_pet.seedream import Provider
@@ -53,7 +54,7 @@ class StudioTest(unittest.TestCase):
         self.ui.show_home()
         self.app.processEvents()
         add = self.ui.home.content.itemAt(self.ui.home.content.count() - 2).widget().findChild(QPushButton, "addPet")
-        with patch("portrait_pet.studio.QInputDialog.getText", return_value=(name, True)):
+        with patch("portrait_pet.studio.ask_name", return_value=(name, True)):
             add.click()
         self.wait_open()
         self.assertEqual(self.ui.project.name, name)
@@ -268,7 +269,7 @@ class StudioTest(unittest.TestCase):
             page.player.tick()
         self.assertEqual(page.player.timeline.currentRow(), 0)
         self.assertFalse(page.player.timer.isActive())
-        ui.set_stage(3)
+        ui.set_stage(2)
         self.assertFalse(page.player.timer.isActive())
         ui.desktop_page.start.click()
         self.assertTrue(self.pet.isVisible())
@@ -426,16 +427,16 @@ class StudioTest(unittest.TestCase):
         suit = p.create_outfit("春装")
         self.ui.set_stage(1)
         self.ui.motion_page.items["idle_stand"].setCheckState(0, Qt.Checked)
-        self.ui.set_stage(2)
+        self.ui.set_stage(0)
         w = self.ui.wardrobe_page
         for outfit, name in ((ORIGINAL_OUTFIT, "白裙"), (suit, "新春")):
             w.refresh(outfit)
-            with patch("portrait_pet.studio.QInputDialog.getText", return_value=(name, True)):
+            with patch("portrait_pet.studio.ask_name", return_value=(name, True)):
                 w.rename.click()
-            self.assertEqual(w.outfit_status.text(), name)
-        self.assertEqual(self.ui.motion_page.outfits.currentText(), "白裙")
+            self.assertEqual(w.outfits.currentText(), name)
+        self.assertEqual(p.outfit(ORIGINAL_OUTFIT).name, "白裙")
         self.assertEqual(self.ui.motion_page.selected_keys(), ["idle_stand"])
-        with patch("portrait_pet.studio.QInputDialog.getText", return_value=(" 云雀 ", True)):
+        with patch("portrait_pet.studio.ask_name", return_value=(" 云雀 ", True)):
             self.ui.rename_pet(p)
         self.assertEqual(self.ui.pet_name.text(), "云雀")
         saved = Library(self.base).lookup(p.id)
@@ -443,6 +444,109 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(saved.approved, v)
         with self.assertRaises(ValueError):
             saved.rename("  ")
+
+    def test_name_dialog_has_themed_header_and_keyboard_accept(self):
+        observed = []
+        def enter_name():
+            dialog = QApplication.activeModalWidget()
+            if not isinstance(dialog, StudioDialog):
+                return
+            observed.append((bool(dialog.windowFlags() & Qt.FramelessWindowHint), dialog.width(),
+                             bool(dialog.findChild(QPushButton, "windowClose"))))
+            entry = dialog.findChild(QLineEdit)
+            entry.setText("秋季套装")
+            QTest.keyClick(entry, Qt.Key_Return)
+        QTimer.singleShot(50, enter_name)
+        result = ask_name(self.ui, "服装改名", "服装名称", 32, "旧名")
+        self.assertEqual(result, ("秋季套装", True))
+        self.assertEqual(len(observed), 1)
+        frameless, width, close = observed[0]
+        self.assertTrue(frameless and close)
+        self.assertGreaterEqual(width, 460)
+
+    def test_hover_only_never_opens_another_action(self):
+        self.add_pet()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        tree = page.tree
+        tree.setCurrentItem(page.items["idle_stand"])
+        target = page.items["idle_sit"]
+        tree.scrollToItem(target)
+        point = tree.visualItemRect(target).center()
+        point.setX(90)
+        QTest.mouseMove(tree.viewport(), point)
+        self.app.processEvents()
+        self.assertEqual(page.key, "idle_stand")
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, point)
+        self.assertEqual(page.key, "idle_sit")
+        QTest.keyClick(tree, Qt.Key_Down)
+        self.assertEqual(page.key, "stand2sit")
+
+    def test_photo_mask_is_hidden_after_edit_and_scoped_to_outfit(self):
+        p = self.add_pet()
+        ui = self.ui
+        panel = ui.portrait_page
+        source = self.base / "input.png"
+        source.write_bytes(render_fixture())
+        ui.load_photo(str(source))
+        panel.mark.click()
+        QTest.mouseClick(panel.source, Qt.LeftButton, Qt.NoModifier, panel.source.rect().center())
+        self.assertTrue(p.selection.is_file())
+        self.assertFalse(panel.mark.isChecked())
+        self.assertFalse(panel.source.overlay_visible)
+        panel.show_mask.click()
+        self.assertTrue(panel.source.overlay_visible)
+        oid = p.create_outfit("衣服二")
+        ui.wardrobe_page.refresh(oid)
+        self.assertTrue(panel.source.pixmap.isNull())
+        self.assertFalse(panel.show_mask.isEnabled())
+        ui.load_photo(str(source))
+        outfit_photo, mask = p.photo_paths(oid)
+        self.assertTrue(outfit_photo.exists())
+        self.assertFalse(mask.exists())
+        ui.wardrobe_page.refresh(ORIGINAL_OUTFIT)
+        self.assertTrue(panel.show_mask.isEnabled())
+        self.assertFalse(panel.source.overlay_visible)
+
+    def test_new_photo_backfills_actions_and_can_resume_after_partial_failure(self):
+        p = self.add_pet()
+        ui = self.ui
+        photo = self.base / "input.png"
+        photo.write_bytes(render_fixture())
+        ui.load_photo(str(photo))
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
+            ui.portrait_page.submit.click()
+            self.wait_job()
+        ui.portrait_page.approve.click()
+        motion = ui.motion_page
+        motion.tree.setCurrentItem(motion.items["jump"])
+        motion.items["idle_stand"].setCheckState(0, Qt.Checked)
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
+            motion.submit.click()
+            self.wait_job()
+        old = {k: p.motion_paths(k)[0] for k in ("idle_stand", "jump")}
+        ui.set_stage(0)
+        oid = p.create_outfit("新装")
+        ui.wardrobe_page.refresh(oid)
+        ui.load_photo(str(photo))
+        with patch("portrait_pet.workflow.generate", side_effect=[render_fixture(), idle_pair_fixture(), RuntimeError("中断")]) as api:
+            ui.portrait_page.submit.click()
+            self.wait_job()
+            self.assertEqual(len(api.call_args_list[0].args[2]), 3)
+        new = p.outfit(oid).sprite
+        self.assertTrue(p.motion_paths("idle_stand", new))
+        self.assertFalse(p.motion_paths("jump", new))
+        ui.set_stage(1)
+        self.assertTrue(motion.complete.isVisible())
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+            motion.complete.click()
+            self.wait_job()
+            self.assertEqual(api.call_count, 1)
+        self.assertFalse(motion.complete.isVisible())
+        self.assertEqual(old, {k: p.motion_paths(k)[0] for k in old})
+        self.assertTrue(p.motion_paths("jump", new))
+        motion.tree.setCurrentItem(motion.items["jump"])
+        self.assertEqual({motion.actions.itemData(i)[0] for i in range(motion.actions.count())}, {new, p.approved})
 
     def test_motion_group_selection_and_prerequisite_tooltips(self):
         p = self.add_pet()
@@ -535,13 +639,15 @@ class StudioTest(unittest.TestCase):
             ui.portrait_page.submit.click()
             self.wait_job()
         ui.portrait_page.approve.click()
-        ui.set_stage(2)
+        ui.set_stage(0)
         wardrobe = ui.wardrobe_page
-        with patch("portrait_pet.studio.QInputDialog.getText", return_value=("春装", True)):
+        with patch("portrait_pet.studio.ask_name", return_value=("春装", True)):
             wardrobe.add.click()
-        wardrobe.note.setPlainText("蓝色外套")
+        self.assertFalse(wardrobe.portrait.submit.isEnabled())
+        ui.load_photo(str(path))
+        wardrobe.portrait.note.setPlainText("蓝色外套")
         with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
-            wardrobe.generate.click()
+            wardrobe.portrait.submit.click()
             self.wait_job()
         outfit = a.outfit(wardrobe.selected_id())
         self.assertTrue(outfit.sprite)
@@ -557,14 +663,13 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(a.transform_paths(outfit.sprite, a.approved, allow_reverse=True), frames[::-1])
         ui.set_stage(1)
         motion = ui.motion_page
-        motion.outfits.setCurrentIndex(motion.outfits.findData(outfit.id))
         motion.tree.setCurrentItem(motion.items["wave"])
         motion.items["idle_stand"].setCheckState(0, Qt.Checked)
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture()]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), idle_pair_fixture(), pose_grid_fixture(), pose_grid_fixture()]):
             motion.submit.click()
             self.wait_job()
         self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
-        self.assertFalse(a.motion_paths("wave", a.approved))
+        self.assertEqual(len(a.motion_paths("wave", a.approved)), 16)
 
         ui.show_home()
         self.app.processEvents()
@@ -582,7 +687,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(ui.pet.paths["wave"]), 16)
         ui.pet.set_scale(150)
         b = self.add_pet("阿森")
-        ui.set_stage(3)
+        ui.set_stage(2)
         self.assertFalse(ui.desktop_page.stop.isEnabled())
         ui.desktop_page.scale.setValue(77)
         self.assertEqual(ui.pet.scale, 150)
@@ -620,7 +725,7 @@ class StudioTest(unittest.TestCase):
         src.write_bytes(render_fixture())
         p.data.update(approved=sprite, portraits=[sprite])
         p.save()
-        ui.set_stage(3)
+        ui.set_stage(2)
         page = ui.desktop_page
         self.assertFalse(page.intervals["posture"].isEnabled())
         self.assertFalse(page.intervals["outfit"].isEnabled())
@@ -646,7 +751,7 @@ class StudioTest(unittest.TestCase):
         dest = p.portrait(variant)
         dest.parent.mkdir(parents=True)
         shutil.copyfile(src, dest)
-        p.add_outfit_version(other, sprite, variant)
+        p.add_outfit_version(other, variant)
         pet.refresh_assets()
         page.refresh()
         for field in page.intervals.values():
@@ -753,7 +858,7 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.pet.switch_timer.isActive())
         page.play_buttons["idle_stand"].click()
         self.assertEqual(self.pet.playing_frames, [p.portrait(p.approved)])
-        self.assertTrue(p.playback_enabled(uuid4().hex, "idle_stand"))
+        self.assertFalse(p.playback_enabled(uuid4().hex, "idle_stand"))
 
 
 if __name__ == "__main__":

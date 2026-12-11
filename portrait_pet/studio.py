@@ -1,10 +1,10 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QScrollArea,
+                               QFileDialog, QFrame, QLineEdit, QMainWindow, QScrollArea,
                                QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import APP_NAME
@@ -14,22 +14,26 @@ from .console import ConsoleLoadingPage, load_console_portrait
 from .credentials import encrypted_key, load_key
 from .home import HomePage
 from .imaging import load_photo, save_png
-from .pages import DesktopPage, MotionPage, PortraitPage
+from .pages import DesktopPage, MotionPage
+from .dialogs import StudioDialog, ask_name
+from . import startup
 from .seedream import DEFAULT_MODELS, Provider, environment_config
 from .store import ORIGINAL_OUTFIT
 from .theme import apply_theme
 from .wardrobe import WardrobePage
 from .widgets import Artboard, GenerationSpinner, button, combo, horizontal, label
 from .worker import Worker
-from .workflow import make_motion, make_outfit, make_portrait, make_transform
+from .workflow import Stopped, make_motion, make_portrait, make_transform
 
 
-STAGES = ("照片与立绘", "动作帧", "衣柜", "放到桌面")
+STAGES = ("衣柜", "动作", "部署")
 
 
 class Studio(QMainWindow):
     motion_started = Signal(str)
     motion_saved = Signal(str)
+    outfit_ready = Signal(str)
+    variant_ready = Signal(str, str)
 
     def __init__(self, library, pet):
         super().__init__()
@@ -47,6 +51,7 @@ class Studio(QMainWindow):
         self.console_build = None
         self.opening = None
         self.pending_pages = set()
+        self.startup_boxes = []
         provider = environment_config()
         self.provider = Provider(load_key(library.settings.get("api_key")) or provider.key,
                                  library.settings.get("model") or provider.model)
@@ -90,8 +95,13 @@ class Studio(QMainWindow):
         self.cancel = button("停止生成", self.cancel_job, "quiet")
         self.cancel.hide()
         self.spinner = GenerationSpinner()
+        feedback = label("问题反馈：serendipity_lin@sjtu.edu.cn", "footer")
+        feedback.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        footer_layout.addWidget(feedback)
+        footer_layout.addStretch()
+        self.status_text.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         footer_layout.addWidget(self.spinner)
-        footer_layout.addWidget(self.status_text, 1)
+        footer_layout.addWidget(self.status_text)
         footer_layout.addWidget(self.cancel)
         self.grip = QSizeGrip(self)
         footer_layout.addWidget(self.grip, 0, Qt.AlignRight | Qt.AlignBottom)
@@ -136,8 +146,8 @@ class Studio(QMainWindow):
         content.setSpacing(9)
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        for attr, page_type in (("portrait_page", PortraitPage), ("motion_page", MotionPage),
-                                ("wardrobe_page", WardrobePage), ("desktop_page", DesktopPage)):
+        for attr, page_type in (("wardrobe_page", WardrobePage), ("motion_page", MotionPage),
+                                ("desktop_page", DesktopPage)):
             yield  # Let Qt paint the transition between constructing each panel.
             stage = page_type(self)
             setattr(self, attr, stage)
@@ -149,6 +159,9 @@ class Studio(QMainWindow):
             self.stack.addWidget(scroll)
         content.addWidget(self.stack, 1)
         shell.addWidget(main, 1)
+        self.portrait_page = self.wardrobe_page.portrait
+        self.outfit_ready.connect(self.outfit_updated)
+        self.variant_ready.connect(self.motion_page.variant_saved)
         self.motion_started.connect(self.motion_page.motion_started)
         self.motion_saved.connect(self.motion_page.motion_saved)
         self.views.addWidget(console)
@@ -168,12 +181,12 @@ class Studio(QMainWindow):
         self.status("选择桌宠进入控制台。" if self.library.projects() else "添加桌宠后可以导入照片。")
 
     def new_project(self):
-        name, accepted = QInputDialog.getText(self, "添加桌宠", "桌宠名字")
+        name, accepted = ask_name(self, "添加桌宠", "桌宠名字", 42)
         if accepted and (name := name.strip()):
             self.enter_project(self.library.create(name[:42]))
 
     def rename_pet(self, project):
-        name, accepted = QInputDialog.getText(self, "桌宠改名", "桌宠名字（1–42 字）", text=project.name)
+        name, accepted = ask_name(self, "桌宠改名", "桌宠名字", 42, project.name)
         if not accepted:
             return
         try:
@@ -193,7 +206,7 @@ class Studio(QMainWindow):
         outfit = self.project.outfit(self.wardrobe_page.selected_id())
         if not outfit:
             return
-        name, accepted = QInputDialog.getText(self, "服装改名", "服装名称（1–32 字）", text=outfit.name)
+        name, accepted = ask_name(self, "服装改名", "服装名称", 32, outfit.name)
         if not accepted:
             return
         try:
@@ -203,10 +216,8 @@ class Studio(QMainWindow):
             return
         name = self.project.outfit(outfit.id).name
         wardrobe = self.wardrobe_page
-        wardrobe.list.currentItem().setText(name + ("" if outfit.sprite else "  ·  待生成"))
-        wardrobe.outfit_status.setText(name)
-        for field, value in ((wardrobe.source, outfit.sprite), (wardrobe.target, outfit.sprite),
-                             (self.motion_page.outfits, outfit.id)):
+        for field, value in ((wardrobe.outfits, outfit.id), (wardrobe.source, outfit.sprite),
+                             (wardrobe.target, outfit.sprite)):
             index = field.findData(value)
             if index >= 0:
                 field.setItemText(index, name)
@@ -254,12 +265,12 @@ class Studio(QMainWindow):
         self.project = project
         self.pet_name.setText(project.name)
         if portrait is not None:
-            self.pending_pages = {1, 2}
-            self.portrait_page.set_project(portrait)
+            self.pending_pages = {1}
+            self.wardrobe_page.set_project(portrait)
             self.set_stage(0)
-        elif self.stack.currentIndex() == 3:
-            self.set_stage(3)
         elif self.stack.currentIndex() == 2:
+            self.set_stage(2)
+        elif self.stack.currentIndex() == 0:
             self.wardrobe_page.refresh_controls()
         self.opening = None
         self.views.setCurrentWidget(self.console)
@@ -273,26 +284,24 @@ class Studio(QMainWindow):
 
     def set_stage(self, index):
         if index in self.pending_pages:
-            page = self.motion_page if index == 1 else self.wardrobe_page
-            page.set_project()
+            self.motion_page.set_project()
             self.pending_pages.remove(index)
         self.nav.button(index).setChecked(True)
         self.stack.setCurrentIndex(index)
         if index != 1:
             self.motion_page.pause()
-        if index != 2:
+        if index != 0:
             self.wardrobe_page.pause()
-        if index == 3:
+        if index == 2:
             self.desktop_page.sync_settings()
             self.desktop_page.refresh()
 
     def pet_changed(self):
         self.home.refresh()
         if self.console and self.views.currentWidget() is self.console:
-            if self.stack.currentIndex() == 3:
+            if self.stack.currentIndex() == 2:
                 self.desktop_page.refresh()
-            if 2 not in self.pending_pages:
-                self.wardrobe_page.refresh_controls()
+            self.wardrobe_page.refresh_controls()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -307,6 +316,29 @@ class Studio(QMainWindow):
         style.unpolish(self.status_text)
         style.polish(self.status_text)
 
+    def startup_box(self):
+        box = QCheckBox("开机自动启动")
+        box.setEnabled(sys.platform == "win32")
+        box.setToolTip("登录 Windows 时启动宠映工坊，恢复上次部署的桌宠")
+        try:
+            box.setChecked(startup.enabled())
+        except OSError:
+            box.setEnabled(False)
+            box.setToolTip("无法读取当前 Windows 账户的启动设置")
+        self.startup_boxes.append(box)
+        box.toggled.connect(self.set_startup)
+        return box
+
+    def set_startup(self, checked):
+        try:
+            startup.configure(self.library.folder, checked)
+        except OSError as error:
+            checked = not checked
+            self.status(f"无法保存开机启动设置。{error}", True)
+        for box in self.startup_boxes:
+            with QSignalBlocker(box):
+                box.setChecked(checked)
+
     def update_provider_label(self):
         if not self.console:
             return
@@ -315,11 +347,8 @@ class Studio(QMainWindow):
         self.provider_status.setText(f"{text} · 密钥已配置" if self.provider.key else "尚未配置生图密钥")
 
     def provider_dialog(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("火山方舟 · 生图设置")
-        dlg.setMinimumWidth(440)
-        layout = QVBoxLayout(dlg)
-        layout.setContentsMargins(19, 18, 19, 18)
+        dlg = StudioDialog(self, "生图设置 · 火山方舟", width=520)
+        layout = dlg.body
         layout.addWidget(label("火山方舟 API Key", "sectionTitle"))
         entry = QLineEdit(self.provider.key)
         entry.setEchoMode(QLineEdit.Password)
@@ -344,7 +373,9 @@ class Studio(QMainWindow):
         controls.accepted.connect(dlg.accept)
         controls.rejected.connect(dlg.reject)
         layout.addWidget(controls)
-        if dlg.exec() != QDialog.Accepted:
+        result = dlg.exec()
+        dlg.deleteLater()
+        if result != QDialog.Accepted:
             return
         model, key = models.currentText().strip(), entry.text().strip()
         if not (model.startswith("doubao-seedream-") or model.startswith("ep-")):
@@ -366,15 +397,16 @@ class Studio(QMainWindow):
             return
         self.motion_page.pause()
         self.wardrobe_page.pause()
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
+        dialog = StudioDialog(self, title)
         side = min(690, self.screen().availableGeometry().height() - 92)
         dialog.resize(side, side)
-        layout = QVBoxLayout(dialog)
+        dialog.setSizeGripEnabled(True)
+        layout = dialog.body
         preview = Artboard("")
         preview.set_pixmap(pixmap)
         layout.addWidget(preview, 1)
         dialog.exec()
+        dialog.deleteLater()
 
     def choose_photo(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入半身或全身照片", self.photo_directory,
@@ -387,8 +419,9 @@ class Studio(QMainWindow):
         if self.busy:
             return
         try:
-            save_png(load_photo(path), self.project.source)
-            self.project.selection.unlink(missing_ok=True)
+            source, mask = self.project.photo_paths(self.wardrobe_page.selected_id())
+            save_png(load_photo(path), source)
+            mask.unlink(missing_ok=True)
         except (ValueError, OSError) as error:
             self.status(str(error), True)
             return
@@ -400,12 +433,17 @@ class Studio(QMainWindow):
     def save_mask(self):
         mask = self.portrait_page.source.mask()
         if mask is not None and mask.getbbox():
-            save_png(mask, self.project.selection)
+            _, path = self.project.photo_paths(self.wardrobe_page.selected_id())
+            save_png(mask, path)
+            self.portrait_page.mark.setChecked(False)
+            self.portrait_page.show_mask.setChecked(False)
             self.status("已记录涂抹范围。生成前仍可继续涂抹或清除。")
         self.portrait_page.refresh_controls()
 
     def clear_mask(self):
-        self.project.selection.unlink(missing_ok=True)
+        _, path = self.project.photo_paths(self.wardrobe_page.selected_id())
+        path.unlink(missing_ok=True)
+        self.portrait_page.show_mask.setChecked(False)
         self.portrait_page.source.clear_selection()
         self.portrait_page.refresh_controls()
         self.status("已清除涂抹。")
@@ -417,7 +455,9 @@ class Studio(QMainWindow):
 
     def submit_portrait(self):
         p = self.project
-        if self.busy or not p.source.is_file() or not self.check_provider():
+        outfit_id = self.wardrobe_page.selected_id()
+        source, _ = p.photo_paths(outfit_id)
+        if self.busy or not source.is_file() or not self.check_provider():
             return
         panel = self.portrait_page
         note = panel.note.toPlainText().strip()
@@ -426,98 +466,134 @@ class Studio(QMainWindow):
             return
         previous = panel.versions.currentData() if panel.revise.isChecked() else None
         provider = self.provider
-        def task(progress, cancelled):
-            progress("正在生成 Q 版立绘并处理透明边缘……")
-            return make_portrait(p, provider, note, previous, cancelled)
-        self.start_job(task, self.portrait_generated)
+        notes = p.motion_notes() if outfit_id != ORIGINAL_OUTFIT else {}
+        keys = generation_order(notes, set(), MOTION_BY_KEY, batch=True)
+        self.prepare_queue(keys)
 
-    def portrait_generated(self, version):
-        self.project.data.setdefault("portraits", []).append(version)
-        self.project.save()
-        self.portrait_page.refresh_versions(version)
-        self.portrait_page.revise.setChecked(True)
-        self.status("立绘已生成。可以选用此版本，或调整提示词再生成。")
+        def task(progress, cancelled):
+            progress("正在根据这套服装的照片生成全身立绘……")
+            version = make_portrait(p, provider, note, previous, cancelled, outfit_id)
+            if outfit_id != ORIGINAL_OUTFIT:
+                p.add_outfit_version(outfit_id, version)
+                self.outfit_ready.emit(outfit_id)
+                self.generate_clips(p, provider, [p.outfit(outfit_id)], keys, notes, set(), progress, cancelled)
+            return version
+
+        def done(version):
+            if outfit_id == ORIGINAL_OUTFIT:
+                p.data.setdefault("portraits", []).append(version)
+                p.save()
+                if self.wardrobe_page.selected_id() == outfit_id:
+                    panel.refresh_versions(version)
+                    panel.revise.setChecked(True)
+                self.status("立绘已生成，可以选用此版本。")
+            else:
+                self.status(f"服装已生成，已同步 {len(keys)} 个动作。")
+
+        self.start_job(task, done)
+
+    @Slot(str)
+    def outfit_updated(self, outfit_id):
+        if self.wardrobe_page.selected_id() == outfit_id:
+            self.portrait_page.refresh_versions()
+            self.wardrobe_page.fill_pairs(self.project.outfit(outfit_id).sprite)
+        if 1 not in self.pending_pages:
+            self.motion_page.refresh_outfits()
+        self.wardrobe_page.refresh_controls()
+        if self.pet.project is self.project and self.pet.outfit_id == outfit_id:
+            current = self.project.outfit(outfit_id)
+            if current.sprite != self.pet.sprite:
+                self.pet.use_outfit(current)
+                self.pet.changed.emit()
 
     def approve_portrait(self):
         version = self.portrait_page.versions.currentData()
         if self.busy or not version:
             return
-        self.project.data["approved"] = version
-        self.project.save()
-        self.portrait_page.refresh_versions(version)
-        self.pending_pages = {1, 2}
+        p = self.project
+        outfit_id = self.wardrobe_page.selected_id()
+        notes = p.motion_notes()
+        p.select_outfit_version(outfit_id, version)
+        self.outfit_updated(outfit_id)
         self.set_stage(1)
-        self.status("已选用立绘。可制作动作、添加服装或部署到桌面。")
+        keys = generation_order(notes, p.motion_coverage()[version], MOTION_BY_KEY, batch=True)
+        if keys and self.check_provider():
+            provider = self.provider
+            self.prepare_queue(keys)
+            self.start_job(lambda progress, cancelled: self.generate_clips(
+                p, provider, [p.outfit(outfit_id)], keys, notes, set(), progress, cancelled),
+                lambda count: self.status(f"已为这套立绘补齐 {count} 个动作。"))
+        else:
+            self.status("已选用立绘。")
+
+    def prepare_queue(self, keys):
+        if not keys:
+            return
+        if 1 in self.pending_pages:
+            self.motion_page.set_project()
+            self.pending_pages.remove(1)
+        self.motion_page.queue_motions(keys)
+
+    def generate_clips(self, project, provider, outfits, keys, notes, revise, progress, cancelled):
+        count = 0
+        for key in keys:
+            self.motion_started.emit(key)
+            revisions = {}
+            for outfit in outfits:
+                if cancelled.is_set():
+                    raise Stopped("已停止。已完成的动作已保存。")
+                if key not in revise and project.motion_paths(key, outfit.sprite):
+                    continue
+                motion = MOTION_BY_KEY[key]
+                def report(message):
+                    progress(f"{outfit.name} · {message}")
+                version = make_motion(project, outfit.sprite, motion, provider, notes.get(key, ""), report, cancelled)
+                if key in revise:
+                    revisions[outfit.sprite] = version
+                else:
+                    project.select_motion(key, version, outfit.sprite)
+                    self.variant_ready.emit(key, outfit.sprite)
+                count += 1
+            if revisions:
+                project.select_motion_versions(key, revisions)
+                self.variant_ready.emit(key, outfits[-1].sprite)
+            self.motion_saved.emit(key)
+        return count
 
     def submit_motions(self, keys, *, batch=False):
-        page = self.motion_page
-        p, portrait = self.project, page.sprite
-        if self.busy or not portrait or not keys:
+        p, page = self.project, self.motion_page
+        outfits = [outfit for outfit in p.outfits() if outfit.sprite]
+        if self.busy or not outfits or not keys:
             return
-        completed = {key for key in MOTION_BY_KEY if p.motion_paths(key, portrait)}
+        coverage = p.motion_coverage()
+        completed = set.intersection(*coverage.values())
+        revise = set(keys) & completed if not batch else set()
         try:
-            keys = generation_order(keys, completed, page.selected_keys(), batch=batch)
+            plan = generation_order(keys, completed, set(page.selected_keys()) | set(p.motion_notes()), batch=batch)
         except ValueError as error:
             self.status(str(error), True)
             return
-        if not keys or not self.check_provider():
+        if not plan or not self.check_provider():
             return
-        drafts = {key: self.motion_page.draft(key).strip() for key in keys}
+        drafts = {key: page.draft(key).strip() for key in plan}
         if any(len(note) > 300 for note in drafts.values()):
             self.status("每个动作的调整提示词请控制在 300 字以内。", True)
             return
         provider = self.provider
-
-        def task(progress, cancelled):
-            completed = 0
-            for key in keys:
-                if cancelled.is_set():
-                    break
-                self.motion_started.emit(key)
-                version = make_motion(p, portrait, MOTION_BY_KEY[key], provider, drafts[key], progress, cancelled)
-                p.select_motion(key, version, portrait)
-                self.motion_saved.emit(key)
-                completed += 1
-            return completed
-
-        page.queue_motions(keys)
-        self.start_job(task, lambda count: self.status(f"已生成 {count} 个动作。可播放预览，或选回之前的版本。"))
+        self.prepare_queue(plan)
+        self.start_job(lambda progress, cancelled: self.generate_clips(
+            p, provider, outfits, plan, drafts, revise, progress, cancelled),
+            lambda count: self.status(f"已完成 {count} 组服装动作。"))
 
     def add_outfit(self):
-        if self.busy or not self.project.approved:
+        if self.busy:
             return
-        name, accepted = QInputDialog.getText(self, "添加服装", "服装名称")
-        if accepted and (name := name.strip()):
-            outfit_id = self.project.create_outfit(name[:32])
+        name, accepted = ask_name(self, "添加服装", "服装名称", 32)
+        if accepted and name:
+            outfit_id = self.project.create_outfit(name)
             self.wardrobe_page.tabs.setCurrentIndex(0)
             self.wardrobe_page.refresh(outfit_id)
-            self.wardrobe_page.note.setFocus()
-            self.status("填写服装样式、颜色和鞋子等细节。")
-
-    def submit_outfit(self, outfit_id, note):
-        p = self.project
-        outfit, base = p.outfit(outfit_id), p.approved
-        if self.busy or not base or not outfit or outfit.id == ORIGINAL_OUTFIT:
-            return
-        if len(note) > 300:
-            self.status("服装提示词请控制在 300 字以内。", True)
-            return
-        if not self.check_provider():
-            return
-        provider = self.provider
-
-        def task(progress, cancelled):
-            progress(f"正在生成「{outfit.name}」的服装立绘……")
-            return make_outfit(p, base, outfit.name, provider, note, cancelled)
-
-        def done(version):
-            p.add_outfit_version(outfit.id, base, version)
-            self.wardrobe_page.refresh(outfit.id)
-            if 1 not in self.pending_pages:
-                self.motion_page.refresh_outfits()
-            self.status("服装已生成。可以穿到桌面，或在变装帧页制作过渡。")
-
-        self.start_job(task, done)
+            self.status("请导入这套服装的半身照或全身照。")
 
     def submit_transform(self, source, target, note):
         p = self.project
@@ -588,7 +664,7 @@ class Studio(QMainWindow):
             self.pet.refresh_assets()
         if 1 not in self.pending_pages:
             self.motion_page.clear_queue()
-        if self.stack.currentIndex() == 3:
+        if self.stack.currentIndex() == 2:
             self.desktop_page.refresh()
         self.refresh_busy()
         if self.exit_pending:
@@ -606,11 +682,9 @@ class Studio(QMainWindow):
         self.cancel.setEnabled(self.busy)
         self.back.setEnabled(not self.busy)
         self.config_button.setEnabled(not self.busy)
-        self.portrait_page.refresh_controls()
         if 1 not in self.pending_pages:
             self.motion_page.refresh_catalog()
-        if 2 not in self.pending_pages:
-            self.wardrobe_page.refresh_controls()
+        self.wardrobe_page.refresh_controls()
 
     def activate_project(self, project):
         if not self.busy and self.pet.start(project):

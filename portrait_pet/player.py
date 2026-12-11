@@ -2,9 +2,10 @@ from functools import partial
 
 from PySide6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialog, QLineEdit, QListView,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
+from .dialogs import StudioDialog
 from .catalog import FRAME_MS
 from .worker import Worker
 from .widgets import Artboard, button, horizontal, label
@@ -216,13 +217,12 @@ class FramePlayer(QWidget):
         if not self.frames or not self.zoom_title:
             return
         self.pause()
-        dialog = QDialog(self)
-        dialog.setWindowTitle(self.zoom_title)
+        dialog = StudioDialog(self, self.zoom_title)
+        dialog.setSizeGripEnabled(True)
         screen = self.screen().availableGeometry()
         dialog.resize(min(980, screen.width()), min(900, screen.height()))
         self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval())
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(large)
+        dialog.body.addWidget(large)
         large.set_frames(self.frames)
         large.show_frame(self.timeline.currentRow())
         try:

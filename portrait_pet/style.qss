@@ -93,3 +93,6 @@ QPushButton#playback:disabled { background:transparent; color:#92887d; border-co
 QPushButton#groupSelect { background:transparent; color:#88472e; border:none; padding:2px 5px; font-size:12px; }
 QPushButton#groupSelect:hover { background:#f3e4d8; }
 QPushButton#groupSelect:disabled { background:transparent; color:#786d62; }
+
+QDialog#studioDialog { border:1px solid #d5c8b9; }
+QTreeWidget#motionCatalog::item:hover:!selected { background:transparent; }

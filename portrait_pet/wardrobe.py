@@ -1,11 +1,12 @@
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
 from .catalog import TRANSFORM_COUNT, TRANSFORM_FRAME_MS
-from .pages import page
+from .pages import PortraitPage, page
 from .player import FramePlayer
 from .store import ORIGINAL_OUTFIT, read_json
-from .widgets import Artboard, button, card, combo, horizontal, label, textarea
+from .console import load_console_portrait
+from .widgets import button, card, combo, horizontal, label, textarea
 
 
 class WardrobePage(QWidget):
@@ -15,50 +16,20 @@ class WardrobePage(QWidget):
         self.drafts = {}
         self.outfit_draft_key = None
         self.transform_draft_key = None
-        layout = page(self, "衣柜", "为同一个桌宠制作多套服装，并为两套服装之间生成逐帧变装。")
-        row = QHBoxLayout()
-        row.setSpacing(13)
-        list_card, entries = card("服装列表")
-        list_card.setFixedWidth(221)
-        self.list = QListWidget()
-        self.list.setObjectName("wardrobeList")
-        self.list.setAccessibleName("服装列表")
-        self.list.currentItemChanged.connect(self.choose_outfit)
-        entries.addWidget(self.list, 1)
-        self.add = button("＋ 添加服装", studio.add_outfit)
+        layout = page(self, "衣柜", "为每套服装导入照片。脸部、发型、神态与穿着均参考该套照片。")
+        self.outfits = combo("当前服装")
+        self.outfits.setMinimumWidth(170)
+        self.outfits.currentIndexChanged.connect(self.choose_outfit)
         self.rename = button("改名", studio.rename_outfit, "quiet")
-        entries.addLayout(horizontal(self.add, self.rename))
-        row.addWidget(list_card)
+        self.add = button("＋ 添加服装", studio.add_outfit)
+        self.wear = button("设为桌宠服装", self.wear_outfit)
+        layout.addLayout(horizontal(label("当前服装", "section"), self.outfits, self.rename, None, self.add, self.wear))
         self.tabs = QTabWidget()
         self.tabs.currentChanged.connect(self.switch_tab)
-        self.tabs.addTab(self.build_outfit_panel(), "服装立绘")
+        self.portrait = PortraitPage(studio)
+        self.tabs.addTab(self.portrait, "照片与立绘")
         self.tabs.addTab(self.build_transform_panel(), "变装帧")
-        row.addWidget(self.tabs, 1)
-        layout.addLayout(row, 1)
-
-    def build_outfit_panel(self):
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 8, 0, 0)
-        self.outfit_status = label("", "badge")
-        render, body = card("服装预览", self.outfit_status)
-        self.art = Artboard("生成这套服装后，可在这里查看立绘")
-        self.art.setMinimumHeight(224)
-        body.addWidget(self.art, 1)
-        self.version = combo("服装版本")
-        self.version.currentIndexChanged.connect(self.choose_version)
-        self.zoom = button("放大", lambda: self.studio.zoom_image(self.art.pixmap, "服装立绘"), "quiet")
-        self.wear = button("设为桌宠服装", self.wear_outfit)
-        body.addLayout(horizontal(self.version, self.zoom, None, self.wear))
-        layout.addWidget(render, 1)
-        self.editor, edit_layout = card("服装提示词")
-        self.note = textarea("例如薄荷绿夹克、象牙白上衣、深蓝工装裤和白色帆布鞋。")
-        self.note.setAccessibleName("服装提示词")
-        edit_layout.addWidget(self.note)
-        self.generate = button("生成这套服装", self.generate_outfit, "primary")
-        edit_layout.addLayout(horizontal(label("保留原人物的脸、发型和画风。", "small"), None, self.generate))
-        layout.addWidget(self.editor)
-        return panel
+        layout.addWidget(self.tabs, 1)
 
     def build_transform_panel(self):
         panel = QWidget()
@@ -86,64 +57,39 @@ class WardrobePage(QWidget):
         layout.addWidget(prompt)
         return panel
 
-    def set_project(self):
+    def set_project(self, portrait):
         self.drafts.clear()
         self.outfit_draft_key = self.transform_draft_key = None
         self.tabs.setCurrentIndex(0)
         with QSignalBlocker(self.source), QSignalBlocker(self.target):
             self.source.clear()
             self.target.clear()
-        self.refresh(ORIGINAL_OUTFIT)
+        self.refresh(ORIGINAL_OUTFIT, portrait)
 
-    def refresh(self, selected=None):
+    def refresh(self, selected=None, portrait=None):
         project = self.studio.project
         selected = selected or self.selected_id() or ORIGINAL_OUTFIT
-        with QSignalBlocker(self.list):
-            self.list.clear()
-            chosen = 0
-            for index, outfit in enumerate(project.outfits()):
-                suffix = "" if outfit.sprite else "  ·  待生成"
-                entry = QListWidgetItem(outfit.name + suffix)
-                entry.setData(Qt.UserRole, outfit.id)
-                self.list.addItem(entry)
-                if outfit.id == selected:
-                    chosen = index
-            self.list.setCurrentRow(chosen)
-        self.choose_outfit()
+        with QSignalBlocker(self.outfits):
+            self.outfits.clear()
+            for outfit in project.outfits():
+                self.outfits.addItem(outfit.name, outfit.id)
+            self.outfits.setCurrentIndex(max(0, self.outfits.findData(selected)))
+        self.choose_outfit(portrait=portrait)
 
     def selected_id(self):
-        item = self.list.currentItem()
-        return item.data(Qt.UserRole) if item else None
+        return self.outfits.currentData() or ORIGINAL_OUTFIT
 
-    def choose_outfit(self, *_):
+    def choose_outfit(self, *_, portrait=None):
         project = self.studio.project
         chosen = self.selected_id()
-        outfit = project.outfit(chosen)
-        versions = project.outfit_versions(chosen) if outfit and chosen != ORIGINAL_OUTFIT else []
-        with QSignalBlocker(self.version):
-            self.version.clear()
-            for number, version in zip(range(len(versions), 0, -1), versions):
-                self.version.addItem(f"版本 {number:02}", version)
-            if versions:
-                self.version.setCurrentIndex(self.version.findData(outfit.sprite))
-        self.version.setVisible(chosen != ORIGINAL_OUTFIT)
-        self.version.setPlaceholderText("暂无服装版本")
-        self.editor.setVisible(chosen != ORIGINAL_OUTFIT)
-        self.art.set_image(project.portrait(outfit.sprite) if outfit and outfit.sprite else None)
-        text = project.portrait_info(outfit.sprite).get("note", "") if outfit and outfit.sprite else ""
         if self.outfit_draft_key:
-            self.drafts[self.outfit_draft_key] = self.note.toPlainText()
-        self.outfit_draft_key = ("outfit", chosen, outfit.sprite if outfit else None)
-        self.note.setPlainText(self.drafts.get(self.outfit_draft_key, text))
+            self.drafts[self.outfit_draft_key] = self.portrait.note.toPlainText()
+        self.outfit_draft_key = ("outfit", chosen)
+        self.portrait.set_project(portrait or load_console_portrait(project, chosen))
+        if self.outfit_draft_key in self.drafts:
+            self.portrait.note.setPlainText(self.drafts[self.outfit_draft_key])
         self.refresh_controls()
-        self.fill_pairs(outfit.sprite if outfit else None)
-
-    def choose_version(self):
-        if version := self.version.currentData():
-            self.studio.project.select_outfit_version(self.selected_id(), version)
-            if 1 not in self.studio.pending_pages:
-                self.studio.motion_page.refresh_outfits()
-            self.choose_outfit()
+        self.fill_pairs(project.outfit(chosen).sprite)
 
     def refresh_controls(self):
         project, busy = self.studio.project, self.studio.busy
@@ -152,15 +98,11 @@ class WardrobePage(QWidget):
         selected_sprite = self.studio.pet.sprite if active else project.desktop_outfit().sprite
         chosen = outfit and outfit.sprite and selected_sprite == outfit.sprite
         self.wear.setText("已穿在桌宠身上" if chosen and active else ("已设为桌宠服装" if chosen else "设为桌宠服装"))
-        self.outfit_status.setText(outfit.name if outfit else "待生成")
         changing = active and self.studio.pet.outfit_change is not None
         self.wear.setEnabled(bool(outfit and outfit.sprite and not chosen) and not busy and not changing)
-        self.zoom.setEnabled(bool(outfit and outfit.sprite))
-        self.add.setEnabled(bool(project.approved) and not busy)
+        self.add.setEnabled(not busy)
         self.rename.setEnabled(bool(outfit))
-        self.note.setEnabled(not busy)
-        self.version.setEnabled(bool(self.version.count()) and not busy)
-        self.generate.setEnabled(bool(project.approved and outfit and outfit.id != ORIGINAL_OUTFIT) and not busy)
+        self.portrait.refresh_controls()
         self.update_transform_controls()
 
     def fill_pairs(self, selected):
@@ -205,9 +147,6 @@ class WardrobePage(QWidget):
         self.target.setEnabled(available)
         self.transform_note.setEnabled(available)
         self.submit_transform.setEnabled(bool(source and target and source != target and available))
-
-    def generate_outfit(self):
-        self.studio.submit_outfit(self.selected_id(), self.note.toPlainText().strip())
 
     def wear_outfit(self):
         self.studio.wear_outfit(self.selected_id())

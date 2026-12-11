@@ -10,18 +10,23 @@ from PIL import Image
 from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
-from .prompts import motion_prompt, outfit_prompt, portrait_prompt, transform_prompt
+from .prompts import motion_prompt, portrait_prompt, transform_prompt
 from .seedream import GenerationError, data_uri, generate
-from .store import write_json
+from .store import ORIGINAL_OUTFIT, write_json
 
 
 class Stopped(GenerationError):
     pass
 
 
-def make_portrait(project, provider, note, previous, cancelled):
-    photo = Image.open(project.source).convert("RGB")
-    mask = Image.open(project.selection).convert("L") if project.selection.is_file() else None
+def make_portrait(project, provider, note, previous, cancelled, outfit_id=ORIGINAL_OUTFIT):
+    source, selection = project.photo_paths(outfit_id)
+    with Image.open(source) as image:
+        photo = image.convert("RGB")
+    mask = None
+    if selection.is_file():
+        with Image.open(selection) as image:
+            mask = image.convert("L")
     selected = mask is not None and bool(mask.getbbox())
     images = [jpeg_uri(target_photo(photo, mask)), data_uri((ASSETS / "style.png").read_bytes(), "png"),
               data_uri((ASSETS / "proportion.png").read_bytes(), "png")]
@@ -44,14 +49,6 @@ def save_character(project, raw, provider, note, base):
         rmtree(path.parent, ignore_errors=True)
         raise
     return version
-
-
-def make_outfit(project, base, outfit_name, provider, note, cancelled):
-    references = [data_uri(project.portrait(base).read_bytes(), "png")]
-    raw = generate(provider, outfit_prompt(outfit_name, note), references, "2048x2048")
-    if cancelled.is_set():
-        raise Stopped("已取消生成服装。")
-    return save_character(project, raw, provider, note, base)
 
 
 def make_motion(project, portrait, motion, provider, note, progress, cancelled):

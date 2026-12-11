@@ -32,7 +32,7 @@ class HomePage(QWidget):
         layout.setContentsMargins(34, 25, 34, 24)
         layout.setSpacing(18)
         self.settings = button("生图设置", studio.provider_dialog)
-        layout.addLayout(horizontal(label("我的桌宠", "homeTitle"), None, self.settings))
+        layout.addLayout(horizontal(label("我的桌宠", "homeTitle"), None, studio.startup_box(), self.settings))
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -136,7 +136,8 @@ class HomePage(QWidget):
         title = label(project.name, "petCardName", wrap=True)
         title.setMaximumHeight(52)
         layout.addLayout(horizontal(title, None, button("改名", partial(self.studio.rename_pet, project), "quiet")))
-        layout.addWidget(label("可部署到桌面" if path else "待制作立绘", "small"))
+        if not path:
+            layout.addWidget(label("待制作立绘", "small"))
         open_button = button("打开控制台", partial(self.studio.enter_project, project), "quiet")
         launch = button("切换到桌面" if self.studio.pet.project else "部署到桌面",
                         partial(self.studio.activate_project, project), "primary")

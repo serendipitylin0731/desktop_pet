@@ -59,7 +59,7 @@ class Motion:
             return (0, 2, 4, 6)
         if self.key == "stretch":
             return tuple(range(9))
-        if self.key in ("sit_pout", "sit_doze"):
+        if self.key in ("sit_pout", "sit_doze", "surprised"):
             return (0, 2, 4, 7)
         return ()
 
@@ -94,7 +94,7 @@ MOTIONS = (
     Motion("cheer", "欢呼", "站立动作", 16, "笑着举起双拳做出庆祝姿势，轻轻踮脚，然后放下双手。",
            "两只拳头连续上举，脚跟随上举轻抬，再缓缓落稳。"),
     Motion("surprised", "惊讶", "站立动作", 16, "双手短暂抬向脸颊，眼睛睁大、嘴微张，稍后放松复位。",
-           "先睁眼，再把双手逐渐抬向脸颊，表情和双手分拍复位。"),
+           "双手逐渐抬到脸侧，嘴只张开一次，在顶点停两帧，再沿原路缓缓合上。"),
     Motion("sit_nod", "点头", "坐姿动作", 16, "抱膝坐姿，轻轻低头点头后复位。",
            "抱膝的手固定在膝上，下巴小幅压低后缓缓回正。"),
     Motion("sit_pout", "嘟嘴", "坐姿动作", 16, "保持坐姿，微微鼓脸嘟嘴，表情渐渐恢复。",

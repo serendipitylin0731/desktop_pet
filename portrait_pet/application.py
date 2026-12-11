@@ -131,8 +131,6 @@ def main():
         return 0
     library = Library(folder)
     active = library.lookup(library.settings.get("active_project"))
-    if startup and not (active and active.approved):
-        return 0
     pet = DesktopPet(library, lambda: studio.open())
     studio = Studio(library, pet)
     if app.platformName() == "windows":
@@ -154,7 +152,7 @@ def main():
     server.newConnection.connect(bring_forward)
     if active:
         pet.start(active)
-    if startup:
+    if startup and pet.project:
         studio.showMinimized()
     else:
         studio.open()

@@ -110,10 +110,21 @@ class Project:
         with self._write_guard:
             write_json(self.meta, self.data)
 
+    def photo_paths(self, outfit_id):
+        if outfit_id == ORIGINAL_OUTFIT:
+            return self.source, self.selection
+        if not valid_id(outfit_id) or outfit_id not in self.data.get("outfits", {}):
+            raise ValueError("请选择有效的服装。")
+        folder = self.folder / "outfits" / outfit_id
+        return folder / "photo.png", folder / "selection.png"
+
     def outfit_versions(self, outfit_id):
+        if outfit_id == ORIGINAL_OUTFIT:
+            return self.portraits()
         entry = self.data.get("outfits", {}).get(outfit_id, {})
-        versions = entry.get("variants", {}).get(self.approved, [])
-        return [version for version in reversed(versions) if valid_id(version) and self.portrait(version).is_file()]
+        legacy = [v for group in entry.get("variants", {}).values() for v in group]
+        versions = dict.fromkeys([*legacy, *entry.get("portraits", [])])
+        return [v for v in reversed(versions) if valid_id(v) and self.portrait(v).is_file()]
 
     def outfit(self, outfit_id):
         if outfit_id == ORIGINAL_OUTFIT:
@@ -122,7 +133,7 @@ class Project:
         if entry is None:
             return None
         versions = self.outfit_versions(outfit_id)
-        selected = entry.get("selected", {}).get(self.approved)
+        selected = entry.get("active_version") or entry.get("selected", {}).get(self.approved)
         sprite = selected if selected in versions else next(iter(versions), None)
         return Outfit(outfit_id, entry["name"], sprite)
 
@@ -155,20 +166,46 @@ class Project:
             self.save()
         return outfit_id
 
-    def add_outfit_version(self, outfit_id, base, version):
-        if base != self.approved or not self.portrait(version).is_file():
-            raise ValueError("人物立绘已变更，请重新生成这套服装。")
+    def add_outfit_version(self, outfit_id, version):
+        if not self.portrait(version).is_file():
+            raise ValueError("服装立绘尚未生成完成。")
         with self._write_guard:
-            entry = self.data["outfits"][outfit_id]
-            entry.setdefault("variants", {}).setdefault(base, []).append(version)
-            self.select_outfit_version(outfit_id, version)
+            outfits = dict(self.data["outfits"])
+            entry = outfits[outfit_id]
+            outfits[outfit_id] = {**entry, "portraits": [*entry.get("portraits", []), version], "active_version": version}
+            write_json(self.meta, {**self.data, "outfits": outfits})
+            self.data["outfits"] = outfits
 
     def select_outfit_version(self, outfit_id, version):
         if version not in self.outfit_versions(outfit_id):
             raise ValueError("这套服装的立绘版本不可用。")
         with self._write_guard:
-            self.data["outfits"][outfit_id].setdefault("selected", {})[self.approved] = version
-            self.save()
+            if outfit_id == ORIGINAL_OUTFIT:
+                changes = {"approved": version}
+            else:
+                outfits = dict(self.data["outfits"])
+                outfits[outfit_id] = {**outfits[outfit_id], "active_version": version}
+                changes = {"outfits": outfits}
+            write_json(self.meta, {**self.data, **changes})
+            self.data.update(changes)
+
+    def motion_coverage(self):
+        return {o.sprite: {key for key in self.data.get("motion_versions", {}).get(o.sprite, {})
+                           if key in MOTION_BY_KEY and self.motion_paths(key, o.sprite)}
+                for o in self.outfits() if o.sprite}
+
+    def motion_notes(self):
+        # Recover the shared repertoire and its instructions from older per-outfit libraries.
+        notes = dict(self.data.get("motion_notes", {}))
+        for sprite, clips in self.data.get("motion_versions", {}).items():
+            if not valid_id(sprite):
+                continue
+            for key, version in clips.items():
+                if key in MOTION_BY_KEY and key not in notes and valid_id(version):
+                    folder = self.assets_for(sprite, key) / version
+                    if (folder / "generation.json").is_file():
+                        notes[key] = read_json(folder / "generation.json").get("note", "")
+        return notes
 
     def other_outfits(self, outfit_id, sprite):
         return [outfit for outfit in self.outfits()
@@ -191,7 +228,9 @@ class Project:
 
     def desktop_outfit(self):
         outfit = self.outfit(self.data.get("desktop_outfit"))
-        return outfit if outfit and outfit.sprite else self.outfit(ORIGINAL_OUTFIT)
+        if outfit and outfit.sprite:
+            return outfit
+        return next((item for item in self.outfits() if item.sprite), self.outfit(ORIGINAL_OUTFIT))
 
     def set_desktop_outfit(self, outfit_id):
         outfit = self.outfit(outfit_id)
@@ -217,21 +256,15 @@ class Project:
         return sorted(versions, key=lambda x: (x / "generation.json").stat().st_mtime_ns, reverse=True)
 
     def playback_enabled(self, sprite, key):
-        return key not in self.data.get("muted_motions", {}).get(sprite, ())
+        return self.data.get("motion_playback", {}).get(key, key not in self.data.get("muted_motions", {}).get(sprite, ()))
 
     def set_playback(self, sprite, key, enabled):
         if key not in MOTION_BY_KEY or not valid_id(sprite):
             raise ValueError("请选择有效的服装和动作。")
         with self._write_guard:
-            settings = dict(self.data.get("muted_motions", {}))
-            muted = set(settings.get(sprite, ()))
-            if enabled:
-                muted.discard(key)
-            else:
-                muted.add(key)
-            settings[sprite] = sorted(muted)
-            write_json(self.meta, {**self.data, "muted_motions": settings})
-            self.data["muted_motions"] = settings
+            settings = {**self.data.get("motion_playback", {}), key: enabled}
+            write_json(self.meta, {**self.data, "motion_playback": settings})
+            self.data["motion_playback"] = settings
 
     def motion_paths(self, action, sprite=None):
         sprite = sprite or self.approved
@@ -261,14 +294,23 @@ class Project:
 
     def select_motion(self, action, version, sprite=None):
         sprite = sprite or self.approved
-        if not sprite or not valid_id(version):
-            raise ValueError("请先选用立绘和动作版本。")
-        target = self.assets_for(sprite, action) / version
-        if not (target / "generation.json").is_file():
-            raise ValueError("该动作尚未生成完成。")
+        self.select_motion_versions(action, {sprite: version})
+
+    def select_motion_versions(self, action, selected):
         with self._write_guard:
-            self.data.setdefault("motion_versions", {}).setdefault(sprite, {})[action] = version
-            self.save()
+            versions = dict(self.data.get("motion_versions", {}))
+            notes = dict(self.data.get("motion_notes", {}))
+            for sprite, version in selected.items():
+                if not sprite or not valid_id(version):
+                    raise ValueError("请先选用立绘和动作版本。")
+                info = self.assets_for(sprite, action) / version / "generation.json"
+                if not info.is_file():
+                    raise ValueError("该动作尚未生成完成。")
+                versions[sprite] = {**versions.get(sprite, {}), action: version}
+                notes[action] = read_json(info).get("note", "")
+            changes = {"motion_versions": versions, "motion_notes": notes}
+            write_json(self.meta, {**self.data, **changes})
+            self.data.update(changes)
 
     def transform_dir(self, source, target):
         if not valid_id(source) or not valid_id(target) or source == target:

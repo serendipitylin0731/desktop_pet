@@ -1,13 +1,13 @@
 from functools import partial
 
-from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, Qt, QTimer, Slot
+from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS, INTERVAL_LIMITS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE, SCALE_RANGE, generation_order, percent_value
 from .player import FramePlayer
-from .store import read_json
+from .store import ORIGINAL_OUTFIT, read_json
 from .tray import pet_tray_icon
 from .widgets import Artboard, PercentSlider, button, card, combo, draw_spinner, horizontal, label, textarea
 
@@ -26,7 +26,8 @@ class PortraitPage(QWidget):
     def __init__(self, studio):
         super().__init__()
         self.studio = studio
-        layout = page(self, "照片与立绘", "用半身或全身照片生成三头身桌宠立绘。选用满意的版本后即可制作动作。")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
         pair = QHBoxLayout()
         pair.setSpacing(12)
         self.source_badge = label("未导入", "badge")
@@ -40,7 +41,10 @@ class PortraitPage(QWidget):
         self.mark.setCheckable(True)
         self.mark.toggled.connect(self.toggle_brush)
         self.clear = button("清除涂抹", studio.clear_mask, "quiet")
-        left_layout.addLayout(horizontal(self.upload, self.mark, self.clear, None))
+        self.show_mask = button("显示涂抹区", style="toggle")
+        self.show_mask.setCheckable(True)
+        self.show_mask.toggled.connect(self.toggle_mask)
+        left_layout.addLayout(horizontal(self.upload, self.mark, self.show_mask, None))
         self.brush_bar = QWidget()
         brush_layout = horizontal(label("笔刷大小", "small"))
         brush_layout.setContentsMargins(0, 0, 0, 0)
@@ -49,6 +53,7 @@ class PortraitPage(QWidget):
         brush.setValue(35)
         brush.valueChanged.connect(lambda value: setattr(self.source, "brush", value))
         brush_layout.addWidget(brush)
+        brush_layout.addWidget(self.clear)
         self.brush_bar.setLayout(brush_layout)
         self.brush_bar.hide()
         left_layout.addWidget(self.brush_bar)
@@ -75,16 +80,23 @@ class PortraitPage(QWidget):
         self.revise = QCheckBox("参考预览中的版本")
         self.revise.setChecked(True)
         self.submit = button("生成立绘", studio.submit_portrait, "primary")
-        self.submit.setToolTip("生成时将选中的照片区域和风格参考发送到火山方舟。")
+        self.submit.setToolTip("将当前服装的照片选区与画风参考发送至火山方舟，每套服装的每种动作使用一张生图。")
         prompt_layout.addLayout(horizontal(self.revise, None, self.submit))
         layout.addWidget(prompt)
 
     def toggle_brush(self, enabled):
         self.source.set_brush_mode(enabled)
         self.brush_bar.setVisible(enabled)
+        self.source.update()
         self.photo_hint.setText("涂亮要保留的人，覆盖脸、衣服和可见的手脚。" if enabled else self.input_limits)
 
+    def toggle_mask(self, visible):
+        self.source.overlay_visible = visible
+        self.show_mask.setText("隐藏涂抹区" if visible else "显示涂抹区")
+        self.source.update()
+
     def set_project(self, portrait):
+        self.show_mask.setChecked(False)
         self.mark.setChecked(False)
         self.revise.setChecked(True)
         self.note.clear()
@@ -98,12 +110,17 @@ class PortraitPage(QWidget):
 
     def refresh_photo(self):
         p = self.studio.project
-        self.source.set_image(p.source, p.selection)
+        self.show_mask.setChecked(False)
+        self.source.set_image(*p.photo_paths(self.studio.wardrobe_page.selected_id()))
         self.refresh_controls()
 
     def refresh_controls(self):
         p = self.studio.project
-        self.set_controls(p.source.is_file(), p.selection.is_file(), p.approved)
+        outfit_id = self.studio.wardrobe_page.selected_id()
+        source, mask = p.photo_paths(outfit_id)
+        self.set_controls(source.is_file(), mask.is_file(), p.outfit(outfit_id).sprite)
+        count = len(p.motion_notes()) if outfit_id != ORIGINAL_OUTFIT else 0
+        self.submit.setText(f"生成立绘并同步 {count} 个动作" if count else "生成立绘")
 
     def set_controls(self, exists, has_selection, approved):
         busy = self.studio.busy
@@ -112,6 +129,7 @@ class PortraitPage(QWidget):
         self.mark.setEnabled(exists and not busy)
         self.source.setEnabled(not busy)
         self.clear.setEnabled(has_selection and not busy)
+        self.show_mask.setEnabled(has_selection)
         self.submit.setEnabled(exists and not busy)
         self.note.setEnabled(not busy)
         selected = self.versions.currentData()
@@ -122,8 +140,9 @@ class PortraitPage(QWidget):
 
     def refresh_versions(self, chosen=None):
         p = self.studio.project
-        approved = p.approved
-        self.fill_versions(p.portraits(), approved, chosen or approved)
+        outfit_id = self.studio.wardrobe_page.selected_id()
+        approved = p.outfit(outfit_id).sprite
+        self.fill_versions(p.outfit_versions(outfit_id), approved, chosen or approved)
         self.version_changed()
 
     def fill_versions(self, versions, approved, previous):
@@ -143,7 +162,7 @@ class PortraitPage(QWidget):
         self.preview.set_image(p.portrait(version) if version else None)
         if version:
             self.note.setPlainText(p.portrait_info(version).get("note", ""))
-        self.set_version_badge(p.approved)
+        self.set_version_badge(p.outfit(self.studio.wardrobe_page.selected_id()).sprite)
         self.refresh_controls()
 
     def set_version_badge(self, approved):
@@ -173,17 +192,45 @@ class MotionCheckDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
 
+class MotionTree(QTreeWidget):
+    chosen = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.itemClicked.connect(self.commit_click)
+
+    def commit_click(self, item, column):
+        if column == 0 and item is self.currentItem():
+            self.chosen.emit(item)
+
+    def setCurrentItem(self, item, *args):
+        super().setCurrentItem(item, *args)
+        self.chosen.emit(item)
+
+    def keyPressEvent(self, event):
+        before = self.currentItem()
+        super().keyPressEvent(event)
+        if self.currentItem() is not before:
+            self.chosen.emit(self.currentItem())
+
+    def mouseMoveEvent(self, event):
+        # Embedded playback buttons hand focus back to the view on Windows.
+        # A pointer passing over another index must never move the current row.
+        if event.buttons() == Qt.NoButton:
+            event.ignore()
+            return
+        super().mouseMoveEvent(event)
+
+
 class MotionPage(QWidget):
     def __init__(self, studio):
         super().__init__()
         self.studio = studio
         self.drafts = {}
         self.key = None
-        layout = page(self, "动作帧", "为指定服装生成动作，通过时间轴逐帧查看透明 PNG。")
-        self.outfits = combo("动作适用服装")
-        self.outfits.setMinimumWidth(164)
-        self.outfits.currentIndexChanged.connect(self.choose_outfit)
-        layout.addLayout(horizontal(label("为这套服装制作动作", "section"), self.outfits, None))
+        self.coverage = {}
+        self.preview_sprite = None
+        layout = page(self, "动作", "选择动作即可为所有已有立绘的服装制作对应帧。新增服装会自动补齐已有动作。")
         row = QHBoxLayout()
         row.setSpacing(12)
         sidebar, side_layout = card("动作预设")
@@ -202,7 +249,9 @@ class MotionPage(QWidget):
             legend.addSpacing(5)
         legend.addStretch()
         side_layout.addLayout(legend)
-        self.tree = QTreeWidget()
+        self.tree = MotionTree()
+        self.tree.setAutoScroll(False)
+        self.tree.setDragEnabled(False)
         self.tree.setObjectName("motionCatalog")
         self.tree.setAccessibleName("动作预设")
         self.tree.setHeaderLabels(["批量制作", "桌面播放"])
@@ -253,17 +302,19 @@ class MotionPage(QWidget):
             self.tree.setItemWidget(item, 1, play)
             self.play_buttons[motion.key] = play
         self.tree.expandAll()
-        self.tree.currentItemChanged.connect(self.choose_action)
+        self.tree.chosen.connect(self.choose_action)
         self.tree.itemChanged.connect(self.update_batch)
         side_layout.addWidget(self.tree, 1)
         self.batch = button("生成勾选动作", lambda: studio.submit_motions(self.selected_keys(), batch=True), "primary")
         self.batch_hint = label("可勾选多个动作", "small", wrap=True)
         side_layout.addWidget(self.batch_hint)
         side_layout.addWidget(self.batch)
+        self.complete = button("补齐已有动作", self.complete_missing, "quiet")
+        side_layout.addWidget(self.complete)
         row.addWidget(sidebar)
         self.motion_badge = label("未生成", "badge")
         animation, preview_layout = card("逐帧预览", self.motion_badge)
-        self.actions = combo("动作版本")
+        self.actions = combo("预览版本")
         self.actions.setMinimumWidth(138)
         self.actions.currentIndexChanged.connect(self.choose_version)
         self.player = FramePlayer("动作生成后，可播放或逐帧查看",
@@ -284,35 +335,31 @@ class MotionPage(QWidget):
 
     @property
     def sprite(self):
-        outfit = self.studio.project.outfit(self.outfits.currentData())
-        return outfit.sprite if outfit else None
+        project = self.studio.project
+        if self.preview_sprite in self.coverage:
+            return self.preview_sprite
+        preferred = project.desktop_outfit().sprite
+        if self.key and self.key not in self.coverage.get(preferred, ()):
+            return next((sprite for sprite, keys in self.coverage.items() if self.key in keys), preferred)
+        return preferred
 
     def set_project(self):
         self.drafts.clear()
+        self.preview_sprite = None
+        self.clear_queue()
         with QSignalBlocker(self.tree):
             for item in self.items.values():
                 item.setCheckState(0, Qt.Unchecked)
             self.tree.setCurrentItem(self.items["idle_stand"])
-        self.refresh_outfits(self.studio.project.desktop_outfit().id)
+        self.refresh_outfits()
 
-    def refresh_outfits(self, preferred=None):
-        project = self.studio.project
-        selected = preferred or self.outfits.currentData()
-        with QSignalBlocker(self.outfits):
-            self.outfits.clear()
-            for outfit in project.outfits():
-                if outfit.sprite:
-                    self.outfits.addItem(outfit.name, outfit.id)
-            if not self.outfits.count():
-                self.outfits.setPlaceholderText("请先选用立绘")
-            self.outfits.setCurrentIndex(max(0, self.outfits.findData(selected)))
-        self.choose_outfit()
-
-    def choose_outfit(self):
-        with QSignalBlocker(self.tree):
-            for item in self.items.values():
-                item.setCheckState(0, Qt.Unchecked)
+    def refresh_outfits(self):
+        self.coverage = self.studio.project.motion_coverage()
         self.choose_action(self.tree.currentItem())
+
+    def complete_missing(self):
+        keys = list(self.studio.project.motion_notes())
+        self.studio.submit_motions(keys, batch=True)
 
     def selected_keys(self):
         return [key for key, item in self.items.items() if key not in self.generated and item.checkState(0) == Qt.Checked]
@@ -365,7 +412,8 @@ class MotionPage(QWidget):
             caption = "已全选" if pending else "均已生成"
             select.setText("全选本组" if remaining else caption)
             select.setEnabled(bool(sprite) and remaining and not busy)
-        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {len(keys)} 张" if keys else "先勾选所需的待机，再勾选动作")
+        count = sum(key not in done for done in self.coverage.values() for key in keys)
+        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {count} 张" if keys else "先勾选所需的待机，再勾选动作")
         self.batch.setEnabled(bool(keys and sprite) and not busy)
         if self.key:
             motion = MOTION_BY_KEY[self.key]
@@ -380,13 +428,17 @@ class MotionPage(QWidget):
     def refresh_catalog(self):
         p, busy = self.studio.project, self.studio.busy
         sprite = self.sprite
-        self.outfits.setEnabled(bool(sprite) and not busy)
-        self.generated = {m.key for m in MOTIONS if sprite and p.motion_paths(m.key, sprite)}
+        self.coverage = p.motion_coverage()
+        self.generated = set.intersection(*self.coverage.values()) if self.coverage else set()
         with QSignalBlocker(self.tree):
             for key in self.items:
                 self.update_row(key, sprite)
         self.note.setEnabled(bool(sprite) and not busy)
         self.actions.setEnabled(self.actions.count() > 0 and not busy)
+        missing = set(p.motion_notes()) - self.generated
+        self.complete.setVisible(bool(sprite and missing))
+        self.complete.setEnabled(not busy)
+        self.complete.setText(f"补齐已有动作（{len(missing)} 项）")
         self.update_batch()
 
     def update_row(self, key, sprite):
@@ -400,7 +452,8 @@ class MotionPage(QWidget):
         enabled = done and self.studio.project.playback_enabled(sprite, key)
         with QSignalBlocker(play):
             play.setChecked(enabled)
-        play.setText(("开启" if enabled else "关闭") if done else "未生成")
+        ready = sum(key in keys for keys in self.coverage.values())
+        play.setText(("开启" if enabled else "关闭") if done else (f"{ready}/{len(self.coverage)} 套" if ready else "未生成"))
         play.setToolTip("允许桌宠播放此动作" if done else "生成后可设置桌面播放")
         play.setEnabled(done and not self.studio.busy)
 
@@ -415,7 +468,7 @@ class MotionPage(QWidget):
         with QSignalBlocker(self.tree):
             self.update_row(key, sprite)
         pet = self.studio.pet
-        if pet.project is project and pet.sprite == sprite:
+        if pet.project is project:
             pet.refresh_assets()
 
     def queue_motions(self, keys):
@@ -456,13 +509,22 @@ class MotionPage(QWidget):
             self.stop_spinner()
         self.update_badge()
 
+    @Slot(str, str)
+    def variant_saved(self, key, sprite):
+        self.coverage = self.studio.project.motion_coverage()
+        if self.key == key:
+            self.preview_sprite = sprite
+            self.refresh_versions()
+
     @Slot(str)
     def motion_saved(self, key):
         with QSignalBlocker(self.tree):
             if self.running == key:
                 self.stop_spinner()
         self.queued.discard(key)
-        self.generated.add(key)
+        self.coverage = self.studio.project.motion_coverage()
+        if self.coverage and all(key in clips for clips in self.coverage.values()):
+            self.generated.add(key)
         if key == self.key:
             self.refresh_versions()
             return
@@ -473,6 +535,8 @@ class MotionPage(QWidget):
     def choose_action(self, current, *_):
         if current is None or not current.data(0, Qt.UserRole):
             return
+        if self.key != current.data(0, Qt.UserRole):
+            self.preview_sprite = None
         self.key = current.data(0, Qt.UserRole)
         motion = MOTION_BY_KEY[self.key]
         self.note.setPlaceholderText(f"可选，例如：{motion.timing_hint}")
@@ -481,43 +545,46 @@ class MotionPage(QWidget):
         self.refresh_versions()
 
     def draft(self, key):
-        sprite = self.sprite
-        token = (sprite, key)
-        if token not in self.drafts:
-            paths = self.studio.project.motion_paths(key, sprite) if sprite else []
-            info = read_json(paths[0].parent / "generation.json") if paths else {}
-            self.drafts[token] = info.get("note", "")
-        return self.drafts[token]
+        if key not in self.drafts:
+            self.drafts[key] = self.studio.project.motion_notes().get(key, "")
+        return self.drafts[key]
 
     def save_draft(self):
         if self.key:
-            self.drafts[(self.sprite, self.key)] = self.note.toPlainText()
+            self.drafts[self.key] = self.note.toPlainText()
 
     def refresh_versions(self):
         if not self.key:
             return
         p = self.studio.project
         sprite = self.sprite
-        versions = p.motion_versions(self.key, sprite) if sprite else []
         active = p.motion_paths(self.key, sprite) if sprite else []
         active_id = active[0].parent.name if active else None
         with QSignalBlocker(self.actions):
             self.actions.clear()
-            for number, folder in zip(range(len(versions), 0, -1), versions):
-                self.actions.addItem(f"版本 {number:02}", folder.name)
-            index = self.actions.findData(active_id)
+            for outfit in p.outfits():
+                if not outfit.sprite:
+                    continue
+                versions = p.motion_versions(self.key, outfit.sprite)
+                for number, folder in zip(range(len(versions), 0, -1), versions):
+                    self.actions.addItem(f"{outfit.name} · 版本 {number:02}", (outfit.sprite, folder.name))
+            index = next((i for i in range(self.actions.count())
+                          if self.actions.itemData(i) == (sprite, active_id)), -1)
             self.actions.setCurrentIndex(index)
             self.actions.setPlaceholderText("暂无动作版本")
         self.load_frames(active)
         self.refresh_catalog()
 
     def choose_version(self):
-        if version := self.actions.currentData():
+        if selection := self.actions.currentData():
+            self.preview_sprite, version = selection
             self.studio.project.select_motion(self.key, version, self.sprite)
             paths = self.studio.project.motion_paths(self.key, self.sprite)
             if paths:
                 self.note.setPlainText(read_json(paths[0].parent / "generation.json").get("note", ""))
             self.load_frames(paths)
+            if self.studio.pet.project is self.studio.project and self.studio.pet.sprite == self.sprite:
+                self.studio.pet.refresh_assets()
 
     def load_frames(self, frames):
         motion = MOTION_BY_KEY[self.key]
@@ -546,7 +613,7 @@ class DesktopPage(QWidget):
     def __init__(self, studio):
         super().__init__()
         self.studio = studio
-        layout = page(self, "放到桌面", "桌宠会置顶显示。拖动可以移动位置，单击播放动作。")
+        layout = page(self, "部署", "桌宠会置顶显示。拖动可以移动位置，单击播放动作。")
         row = QHBoxLayout()
         row.setSpacing(12)
         self.available = label("等待立绘", "badge")
@@ -569,6 +636,7 @@ class DesktopPage(QWidget):
         self.through.toggled.connect(lambda value: self.apply_live(studio.pet.set_through, value))
         studio.pet.appearance_changed.connect(self.sync_live)
         control_layout.addWidget(self.through)
+        control_layout.addWidget(studio.startup_box())
         control_layout.addWidget(label("开启后可通过双击托盘图标恢复桌宠交互。", "small", wrap=True))
         control_layout.addWidget(label("自动行为 · 平均间隔", "cardTitle"))
         self.intervals = {}
@@ -597,7 +665,7 @@ class DesktopPage(QWidget):
         control_layout.addLayout(horizontal(self.save, None))
         row.addWidget(controls, 1)
         layout.addLayout(row, 1)
-        layout.addWidget(label("桌宠上右键可指定动作、调整大小和透明度。开机自动运行可在 Windows 安装向导中勾选。", "small", wrap=True))
+        layout.addWidget(label("桌宠上右键可指定动作、调整大小和透明度。", "small", wrap=True))
 
     def sync_settings(self):
         pet = self.studio.pet

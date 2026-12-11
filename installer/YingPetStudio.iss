@@ -1,5 +1,5 @@
 ﻿#define Product "宠映工坊"
-#define Version "1.1.9"
+#define Version "1.2.0"
 #define Exe "YingPetStudio.exe"
 #ifndef BundleDir
   #define BundleDir "..\dist\YingPetStudio"
@@ -35,11 +35,13 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-chinesesimplified.AutoStart=登录 Windows 后自动启动桌宠
+chinesesimplified.StartupOptions=启动设置
+english.StartupOptions=Startup
+chinesesimplified.AutoStart=开机自动启动（登录 Windows 后）
 english.AutoStart=Start the desktop pet when I sign in to Windows
 
 [Tasks]
-Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:StartupOptions}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]

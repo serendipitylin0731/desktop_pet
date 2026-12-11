@@ -69,7 +69,7 @@ def motion_pose(key, index, count):
         expression = "open" if 0.25 < t < 0.78 else expression
     elif key == "surprised":
         changed = {**base, "el": (99, 118), "er": (157, 118), "hl": (104, 81), "hr": (152, 81)}
-        expression = "open" if 0.25 < t < 0.72 else expression
+        expression = "open" if t >= .35 else expression
     elif key == "sit_clap":
         apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (104, 153), "hr": (152, 153)}
         touch = {**apart, "hl": (124, 153), "hr": (131, 153)}

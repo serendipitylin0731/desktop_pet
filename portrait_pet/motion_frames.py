@@ -1,7 +1,7 @@
 """Register generated key poses to the active idle drawings and render transparent PNG inbetweens."""
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
 from .seedream import GenerationError
 
@@ -56,7 +56,7 @@ def register_pose(candidate, reference, seated, target_top, target_bottom):
 
 
 def fixed_lower_fraction(key):
-    return .82 if key in ("wave", "sit_wave", "stretch") else .63
+    return .82 if key in ("wave", "sit_wave", "stretch", "surprised") else .63
 
 
 def constrain_pose(image, base, key, right_hand):
@@ -115,6 +115,44 @@ def tween(a, b, forward, backward, grid, t):
     return result
 
 
+def surprise_face(frames, base, peak):
+    # Use a single registered open mouth throughout the shot, including the return trip.
+    _, top, _, bottom = base.getbbox()
+    height = bottom - top
+    x0, _, x1, _ = head_patch(base, False)
+    cx = (x0 + x1) // 2
+    left, right = cx - round(.065 * height), cx + round(.065 * height)
+    upper, lower = top + round(.29 * height), top + round(.42 * height)
+    roi = gray(peak)[upper:lower, left:right]
+    # An open mouth is a compact dark feature below the nose, surrounded by skin.
+    radius = max(3, round(height * .027))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+    contrast = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, kernel).astype(np.float32)
+    yy, xx = np.indices(contrast.shape)
+    prior = np.exp(-((xx - (right-left)/2) / (.044*height))**2 - ((yy + upper - top - .35*height) / (.055*height))**2)
+    y, x = np.unravel_index(np.argmax(cv2.GaussianBlur(contrast, (9, 9), 0) * prior), roi.shape)
+    mx, my = left + int(x), upper + int(y)
+    rx, ry = round(height * .070), round(height * .040)
+    mouth = peak.crop((mx-rx, my-ry, mx+rx+1, my+ry+1))
+    patch_mask = Image.new("L", mouth.size)
+    ImageDraw.Draw(patch_mask).ellipse((1, 1, mouth.width-2, mouth.height-2), fill=255)
+    patch_mask = patch_mask.filter(ImageFilter.GaussianBlur(2))
+    face = Image.new("L", base.size)
+    ImageDraw.Draw(face).ellipse((cx-height*.16, top+height*.13, cx+height*.16, top+height*.44), fill=255)
+    face = face.filter(ImageFilter.GaussianBlur(3))
+    for index, frame in enumerate(frames):
+        t = min(index, 15-index) / 7
+        eased = t*t*(3-2*t)
+        if not eased:
+            yield base
+            continue
+        expression = base.copy()
+        size = (mouth.width, max(3, round(mouth.height * (.23 + .77*eased))))
+        mask = patch_mask.resize(size, Image.Resampling.LANCZOS).point(lambda v: int(v * min(1, eased*3)))
+        expression.paste(mouth.resize(size, Image.Resampling.LANCZOS), (mx-rx, my-size[1]//2), mask)
+        yield Image.composite(expression, frame, face)
+
+
 def key_pose_frames(motion, candidates, start, end, right_hand=False):
     transition = motion.postures[0] != motion.postures[1]
     poses = [start]
@@ -140,6 +178,14 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False):
         yield from poses
         yield from reversed(poses[:7])
         return
+    frames = interpolate_poses(motion, poses, start, end, fixed_lower, cutoff, transition)
+    if motion.key == "surprised":
+        yield from surprise_face(frames, start, poses[-1])
+    else:
+        yield from frames
+
+
+def interpolate_poses(motion, poses, start, end, fixed_lower, cutoff, transition):
     if transition:
         poses.append(end)
         steps = list(zip(motion.keyframes, range(4)))

@@ -158,11 +158,18 @@ class Artboard(QWidget):
         self.pixmap = QPixmap()
         self.overlay = QImage()
         self.logo = QPixmap(str(ASSETS / "logo.png"))
+        self.overlay_visible = False
         self.marking = False
         self.brush = 35
         self.last_point = None
-        self.target = QRectF()
         self.setAccessibleName(empty)
+
+    @property
+    def target(self):
+        if self.pixmap.isNull():
+            return QRectF()
+        fit = self.pixmap.size().scaled(self.size() - QSize(14, 14), Qt.KeepAspectRatio)
+        return QRectF((self.width()-fit.width())/2, (self.height()-fit.height())/2, fit.width(), fit.height())
 
     def sizeHint(self):
         return QSize(390, 322)
@@ -210,7 +217,6 @@ class Artboard(QWidget):
                     for x in range(offset, self.width(), tile * 2):
                         painter.drawRect(x, y, tile, tile)
             if self.pixmap.isNull():
-                self.target = QRectF()
                 painter.setOpacity(0.30)
                 centered = QRectF((self.width()-50)/2, self.height()/2-53, 50, 50)
                 painter.drawPixmap(centered, self.logo, QRectF(self.logo.rect()))
@@ -218,10 +224,8 @@ class Artboard(QWidget):
                 painter.setPen(surface_color("#6e6258", "#c4b4a4"))
                 painter.drawText(QRectF(16, self.height()/2+12, self.width()-32, 44), Qt.AlignHCenter | Qt.TextWordWrap, self.empty)
             else:
-                fit = self.pixmap.size().scaled(self.size() - QSize(14, 14), Qt.KeepAspectRatio)
-                self.target = QRectF((self.width()-fit.width())/2, (self.height()-fit.height())/2, fit.width(), fit.height())
                 painter.drawPixmap(self.target, self.pixmap, QRectF(self.pixmap.rect()))
-                if not self.overlay.isNull():
+                if (self.marking or self.overlay_visible) and not self.overlay.isNull():
                     painter.drawImage(self.target, self.overlay)
             painter.setClipping(False)
             painter.setPen(QPen(surface_color("#e1d8ca", "#594b40"), 1))
