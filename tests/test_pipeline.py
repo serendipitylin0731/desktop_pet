@@ -8,11 +8,11 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from portrait_pet.catalog import MOTIONS, MOTION_BY_KEY
+from portrait_pet.catalog import ASSETS, FRAME_MS, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
-from portrait_pet.seedream import GenerationError, Provider
+from portrait_pet.seedream import GenerationError, Provider, data_uri
 from portrait_pet.store import Library
-from portrait_pet.workflow import Stopped, make_motion, make_portrait
+from portrait_pet.workflow import Stopped, make_motion, make_portrait, make_transform
 
 
 def render_fixture(grid=1, missing=None, background="#f92be3"):
@@ -89,9 +89,25 @@ class PipelineTest(unittest.TestCase):
             self.assertIn("轻一点", api.call_args.args[1])
             self.project.select_motion(key, version)
             frames = self.project.motion_paths(key)
+            for sheet, call in enumerate(api.call_args_list):
+                prompt, refs = call.args[1:3]
+                self.assertIn(f"{1000 / FRAME_MS:.1f} 帧/秒", prompt)
+                self.assertIn(f"{motion.count * FRAME_MS / 1000:.2f} 秒", prompt)
+                self.assertIn(f"第 {sheet * 16 + 1}–{(sheet + 1) * 16} 帧", prompt)
+                self.assertIn(motion.timing_hint, prompt)
+                anchors = [frames[sheet * 16 - 1]] if sheet else []
+                if sheet and sheet == sheets - 1:
+                    anchors.append(frames[0])
+                self.assertEqual(refs[2:], [data_uri(path.read_bytes(), "png") for path in anchors])
             self.assertEqual(len(frames), motion.count)
             self.assertEqual(frames[-1].name, f"f{motion.count:02}.png")
             self.assertEqual(len({hashlib.sha256(f.read_bytes()).digest() for f in frames[:16]}), 16)
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+            make_transform(self.project, first, next_version, self.config, "保留微笑", lambda _: None, self.cancelled)
+        prompt = api.call_args.args[1]
+        self.assertIn(f"{1000 / TRANSFORM_FRAME_MS:.1f} 帧/秒", prompt)
+        self.assertIn(f"{TRANSFORM_COUNT * TRANSFORM_FRAME_MS / 1000:.2f} 秒", prompt)
+        self.assertIn("保留微笑", prompt)
         self.project.data["approved"] = next_version
         self.project.save()
         reloaded = self.library.lookup(self.project.id)
@@ -118,7 +134,6 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(list(self.project.assets_for(version, motion.key).iterdir()), [])
 
     def test_reference_assets_match_catalog(self):
-        from portrait_pet.catalog import ASSETS
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
         self.assertEqual(len(MOTIONS), 23)
@@ -127,6 +142,24 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(len(geometry[motion.key]), motion.count)
             for i in range(1, motion.count // 16 + 1):
                 self.assertTrue((ASSETS / "poses" / f"{motion.key}-{i}.jpg").is_file())
+
+    def test_waving_guide_matches_requested_hand(self):
+        from uuid import uuid4
+        sprite = uuid4().hex
+        source = self.project.portrait(sprite)
+        source.parent.mkdir(parents=True)
+        source.write_bytes(render_fixture())
+        for key in ("wave", "sit_wave"):
+            for note, suffix in (("挥手幅度轻一些", ""), ("右手轻轻挥动", "-right")):
+                with self.subTest(key=key, note=note):
+                    motion = MOTION_BY_KEY[key]
+                    with patch("portrait_pet.workflow.generate", side_effect=Stopped("已停止")) as api:
+                        with self.assertRaises(Stopped):
+                            make_motion(self.project, sprite, motion, self.config, note, lambda _: None, self.cancelled)
+                    prompt, refs = api.call_args.args[1:3]
+                    guide = ASSETS / "poses" / f"{key}-1{suffix}.jpg"
+                    self.assertEqual(refs[1], data_uri(guide.read_bytes(), "jpeg"))
+                    self.assertIn("唯一挥动的手", prompt)
 
 
 if __name__ == "__main__":

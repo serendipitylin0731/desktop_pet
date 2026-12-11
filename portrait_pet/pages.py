@@ -218,7 +218,7 @@ class MotionPage(QWidget):
         row.addWidget(animation, 1)
         layout.addLayout(row, 1)
         prompt, prompt_layout = card("本次动作提示词")
-        self.note = textarea("可选，例如让眨眼幅度小一些，头和身体保持正面。")
+        self.note = textarea("")
         self.note.textChanged.connect(self.save_draft)
         self.note.setAccessibleName("本次动作提示词")
         self.direction = label("", "small", wrap=True)
@@ -302,6 +302,7 @@ class MotionPage(QWidget):
         self.key = current.data(0, Qt.UserRole)
         motion = MOTION_BY_KEY[self.key]
         self.direction.setText(f"{motion.label} · {motion.direction}")
+        self.note.setPlaceholderText(f"可选，例如：{motion.timing_hint}")
         with QSignalBlocker(self.note):
             self.note.setPlainText(self.draft(self.key))
         self.refresh_versions()

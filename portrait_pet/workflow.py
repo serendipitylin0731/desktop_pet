@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from shutil import copyfile, rmtree
 from uuid import uuid4
@@ -70,10 +71,17 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
             if cancelled.is_set():
                 raise Stopped("已停止余下生成。")
             progress(f"{motion.label} · 正在生成第 {sheet + 1}/{sheets} 张动作图")
-            guide = ASSETS / "poses" / f"{motion.key}-{sheet + 1}.jpg"
+            guide_name = f"{motion.key}-{sheet + 1}"
+            if motion.key in ("wave", "sit_wave") and re.search(r"(?:用|换成|改成)右手|右手(?:轻轻|缓缓|慢慢)?(?:挥|招|摆|抬)", note):
+                guide_name += "-right"
+            guide = ASSETS / "poses" / f"{guide_name}.jpg"
             images = [avatar, data_uri(guide.read_bytes(), "jpeg")]
             if sit_uri:
                 images.append(sit_uri)
+            if sheet:
+                images.append(data_uri((work / f"f{sheet * 16:02}.png").read_bytes(), "png"))
+                if sheet == sheets - 1:
+                    images.append(data_uri((work / "f01.png").read_bytes(), "png"))
             raw = generate(provider, motion_prompt(motion, sheet, note, bool(sit_uri)), images, "2048x2048")
             if cancelled.is_set():
                 raise Stopped("已停止余下生成。")

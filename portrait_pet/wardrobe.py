@@ -77,7 +77,7 @@ class WardrobePage(QWidget):
         body.addWidget(self.player, 1)
         layout.addWidget(render, 1)
         prompt, prompt_layout = card("变装提示词")
-        self.transform_note = textarea("可选，例如暖白绸带从鞋面上扫到肩膀，始终露出脸部。")
+        self.transform_note = textarea("可选，例如让绸带从鞋面慢慢扫向肩膀，扫过一处才换一处衣料，脸和双脚保持稳定。")
         self.transform_note.setAccessibleName("本次变装提示词")
         prompt_layout.addWidget(self.transform_note)
         self.submit_transform = button("生成变装帧", self.generate_transform, "primary")

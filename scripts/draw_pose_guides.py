@@ -4,7 +4,7 @@ import math
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from portrait_pet.catalog import ASSETS, MOTIONS
@@ -181,12 +181,23 @@ def main():
         geometry[motion.key] = []
         for sheet in range(motion.count // 16):
             atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
+            right_hand = atlas.copy() if motion.key in ("wave", "sit_wave") else None
             for tile in range(16):
                 pose, expression = motion_pose(motion.key, sheet * 16 + tile, motion.count)
                 frame = figure(pose, expression)
                 geometry[motion.key].append(frame.getbbox())
-                atlas.paste(frame, (tile % 4 * CELL, tile // 4 * CELL), frame)
+                origin = (tile % 4 * CELL, tile // 4 * CELL)
+                if right_hand is not None:
+                    marker = ImageDraw.Draw(frame)
+                    marker.line((pose["er"], pose["hr"]), fill="#ab6035", width=9)
+                    x, y = pose["hr"]
+                    marker.ellipse((x-6, y-6, x+6, y+6), fill="#ab6035")
+                    mirrored = ImageOps.mirror(frame)
+                    right_hand.paste(mirrored, origin, mirrored)
+                atlas.paste(frame, origin, frame)
             atlas.save(assets / f"{motion.key}-{sheet + 1}.jpg", quality=89, subsampling=0, optimize=True)
+            if right_hand is not None:
+                right_hand.save(assets / f"{motion.key}-{sheet + 1}-right.jpg", quality=89, subsampling=0, optimize=True)
     (assets / "geometry.json").write_text(json.dumps(geometry, separators=(",", ":")) + "\n", encoding="utf-8")
 
 

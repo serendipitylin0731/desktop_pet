@@ -1,3 +1,6 @@
+from .catalog import FRAME_MS, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+
+
 PORTRAIT_PROMPT = (
     "只描绘图1的目标人物，图2的不同角色仅展示线条、眼睛高光和上色方式。"
     "图3的灰模确定三头身比例和站姿，头顶到下巴占全高三分之一，躯干和双腿占三分之二。"
@@ -22,6 +25,12 @@ def portrait_prompt(note, selected, previous):
     return prompt
 
 
+def playback_timing(frame_ms, count):
+    return (f"播放器按行连续播放，每格停留 {frame_ms} 毫秒（约 {1000 / frame_ms:.1f} 帧/秒），"
+            f"全段 {count} 帧，播放时长 {count * frame_ms / 1000:.2f} 秒。"
+            "一格只推进一个帧间隔，行末到下一行首格也沿同一轨迹衔接。")
+
+
 def motion_prompt(motion, sheet, note, has_sit):
     prompt = (
         "生成一张游戏动画精灵表，严格4列4行16格，行优先。图1是人物设定：每格必须是图1同一个人，"
@@ -30,12 +39,26 @@ def motion_prompt(motion, sheet, note, has_sit):
         "保留图1的自然神态和细节，图2的人体线条和颜色不描入成品。"
         "满画面清一色亮洋红 #FF00FF，均匀正方形网格无边线、无间隔、无编号，"
         "每格一位完整人物，与相邻格分开，保留充足内边距，无边框、台面、影子、文字。"
-        f" 动作：{motion.direction}"
+        f"{playback_timing(FRAME_MS, motion.count)}"
+        f"本张画全段的第 {sheet * 16 + 1}–{(sheet + 1) * 16} 帧。"
+        "固定镜头、人物比例和视角。用连续的小步位移画出动作路径，起动、转向和收势时减小步幅，"
+        "只有参与动作的关节和衣摆随之移动。"
+        f"动作：{motion.direction} 节奏参考：{motion.timing_hint}"
     )
     if has_sit:
         prompt += " 图3提供同一角色的抱膝坐姿，坐姿阶段沿用。"
-    if motion.count == 48:
-        prompt += f" 这是待机循环的第{sheet + 1}段，动作幅度极小。"
+    if motion.key in ("wave", "sit_wave"):
+        resting = "膝上" if motion.key == "sit_wave" else "身侧"
+        prompt += (f" 图2赭色前臂标识整套动作唯一挥动的手，它在每格都在画面同一侧。另一只手全程放在{resting}。"
+                   "第1至4格从原位经腰、胸逐渐抬手，第5至12格手肘停稳、手腕小幅往返，"
+                   "第13至16格沿同侧收手。逐格跟随该格标记的位置，发缝和衣襟朝向全程相同，成图保留原衣色。")
+    if motion.key.startswith("idle_"):
+        prompt += " 全段连成一次完整待机循环，呼吸与眨眼按图2的相位推进。"
+    if sheet:
+        previous_image = 4 if has_sit else 3
+        prompt += f" 图{previous_image}是上一张的末帧，本张第一格沿它的姿态继续推进一帧。"
+        if (sheet + 1) * 16 == motion.count:
+            prompt += f" 图{previous_image + 1}是整个循环的首帧，请让末格自然接回它。"
     if note.strip():
         prompt += f" 本次调整：{note.strip()}"
     return prompt
@@ -58,6 +81,9 @@ def transform_prompt(note):
         "角度、脚底和中心。第1至3格按图1，第4至7格浅金绸带向上扫过并逐段换装，"
         "第8至12格显示图2的衣着渐进显现，最后4格完整穿图2套装且绸带消失。脸始终清晰。"
         "每格一个完整人物，四周足够留空，画布纯亮洋红 #FF00FF，无格线、数字、说明、影子。"
+        f"{playback_timing(TRANSFORM_FRAME_MS, TRANSFORM_COUNT)}"
+        "让绸带沿同一路径逐帧移动，服装仅在绸带扫过的位置改变。"
+        "第2格从起始立绘轻轻起动，第15格收势贴近最终立绘，镜头和人物轮廓稳定。"
     )
     if note.strip():
         prompt += f" 本次调整：{note.strip()}"
