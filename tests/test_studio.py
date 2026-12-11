@@ -77,6 +77,26 @@ class StudioTest(unittest.TestCase):
             loop.exec()
         self.assertFalse(self.ui.busy, "generation thread did not finish")
 
+    def test_startup_popup_retires_after_the_first_visible_paint(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QWidget
+        from portrait_pet.application import FirstPaint
+
+        popup = Mock()
+        watcher = FirstPaint(popup)
+        target = QWidget()
+        target.installEventFilter(watcher)
+        self.assertFalse(watcher.eventFilter(target, QEvent(QEvent.Paint)))
+        self.app.processEvents()
+        popup.close.assert_not_called()
+        target.show()
+        QTest.qWaitForWindowExposed(target)
+        QTest.qWait(30)
+        target.repaint()
+        self.app.processEvents()
+        popup.close.assert_called_once_with()
+        target.close()
+
     def test_open_console_animates_while_reading_and_preserves_the_selected_pet(self):
         ui = self.ui
         first = self.library.create("云朵")

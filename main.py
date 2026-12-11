@@ -9,8 +9,28 @@ def main():
         from portrait_pet.windows_host import launch_from_wsl
         return launch_from_wsl()
 
-    from portrait_pet.application import main as run_studio
-    return run_studio()
+    import argparse
+    from pathlib import Path
+    from portrait_pet.store import data_directory, read_json
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data-dir", type=Path, default=data_directory())
+    parser.add_argument("--startup", action="store_true")
+    options, _ = parser.parse_known_args()
+    dark = read_json(options.data_dir / "settings.json").get("theme") == "dark"
+    popup = None
+    if sys.platform == "win32":
+        from portrait_pet.windows_splash import StartupPopup
+        popup = StartupPopup(dark)
+        if not popup.show():
+            popup.close()
+            popup = None
+    try:
+        from portrait_pet.application import main as run_studio
+        return run_studio(options.data_dir, options.startup, dark, popup)
+    finally:
+        if popup:
+            popup.close()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import os
 import sys
@@ -6,16 +5,50 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 from subprocess import list2cmdline
 
-from PySide6.QtCore import QLockFile, Qt
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtCore import QEvent, QLockFile, QObject, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from portrait_pet import APP_NAME, VERSION
 from portrait_pet.catalog import ASSETS
-from portrait_pet.pet import DesktopPet
-from portrait_pet.store import Library, data_directory
-from portrait_pet.studio import Studio
+from portrait_pet.store import Library
+
+
+class FirstPaint(QObject):
+    def __init__(self, popup):
+        super().__init__()
+        self.popup = popup
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Paint and self.popup is not None and widget.isVisible() and not widget.isMinimized():
+            widget.removeEventFilter(self)
+            # eventFilter runs before the actual paint. Dismiss on the following event-loop turn.
+            QTimer.singleShot(0, self.popup.close)
+            self.popup = None
+            self.deleteLater()
+        return False
+
+
+def qt_startup_popup(dark):
+    card = QPixmap(328, 104)
+    card.fill(QColor("#302a25" if dark else "#f9f6f0"))
+    with QPainter(card) as painter:
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawPixmap(18, 25, 54, 54, QPixmap(str(ASSETS / "logo.png")))
+        painter.setPen(QColor("#efe7dd" if dark else "#362921"))
+        font = QFont(QApplication.font())
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(88, 44, APP_NAME)
+        painter.setFont(QApplication.font())
+        painter.drawText(88, 72, "正在启动…")
+    splash = QSplashScreen(card, Qt.WindowStaysOnTopHint)
+    splash.setAttribute(Qt.WA_ShowWithoutActivating)
+    splash.setWindowTitle(APP_NAME + " · 正在启动")
+    splash.show()
+    splash.repaint()
+    return splash
 
 
 def workspace_icon():
@@ -93,7 +126,7 @@ def taskbar_identity(folder):
     return apply
 
 
-def main():
+def main(folder, startup, dark, popup=None):
     workspace_window = sys.platform == "win32" and not getattr(sys, "frozen", False)
     if sys.platform == "win32":
         import ctypes
@@ -109,15 +142,11 @@ def main():
     font.setPointSizeF(10.5)
     app.setFont(font)
     app.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--data-dir", type=Path, default=data_directory())
-    parser.add_argument("--startup", action="store_true")
-    options, _ = parser.parse_known_args(app.arguments()[1:])
-    folder = options.data_dir
+    if popup is None:
+        popup = qt_startup_popup(dark)
     folder.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(str(folder.resolve()).casefold().encode()).hexdigest()[:16]
     server_name = f"YingPetStudio-{key}"
-    startup = options.startup
     lock = QLockFile(str(folder / "studio.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(1500):
@@ -128,7 +157,18 @@ def main():
                 socket.write(b"show")
                 socket.flush()
                 socket.waitForBytesWritten(800)
+        popup.close()
         return 0
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    QLocalServer.removeServer(server_name)
+    server.listen(server_name)
+
+    # These modules also load the image processing stack. Show the popup and
+    # accept single-instance connections before paying that startup cost.
+    from portrait_pet.pet import DesktopPet
+    from portrait_pet.studio import Studio
+
     library = Library(folder)
     active = library.lookup(library.settings.get("active_project"))
     pet = DesktopPet(library, lambda: studio.open())
@@ -137,10 +177,6 @@ def main():
         studio.apply_taskbar_identity = taskbar_identity(folder)
         studio.apply_taskbar_identity(studio)
     pet.exit_app = studio.safe_quit
-    server = QLocalServer()
-    server.setSocketOptions(QLocalServer.UserAccessOption)
-    QLocalServer.removeServer(server_name)
-    server.listen(server_name)
 
     def bring_forward():
         while server.hasPendingConnections():
@@ -150,6 +186,10 @@ def main():
         studio.open()
 
     server.newConnection.connect(bring_forward)
+    ready = FirstPaint(popup)
+    studio.installEventFilter(ready)
+    if startup:
+        pet.installEventFilter(ready)
     if active:
         pet.start(active)
     if startup and pet.project:

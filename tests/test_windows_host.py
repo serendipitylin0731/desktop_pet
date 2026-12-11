@@ -9,6 +9,32 @@ from portrait_pet import windows_host
 
 
 class WindowsHostTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows launch popup")
+    def test_launch_popup_is_visible_before_workbench_and_closed_on_failure(self):
+        import main
+        import win32con
+        import win32gui
+        from portrait_pet import APP_NAME
+
+        handles = []
+        def fail_loading(folder, startup, dark, popup):
+            self.assertTrue(dark)
+            hwnd = popup.hwnd
+            handles.append(hwnd)
+            self.assertTrue(win32gui.IsWindowVisible(hwnd))
+            self.assertIn("正在启动", win32gui.GetWindowText(hwnd))
+            self.assertEqual(win32gui.GetDlgItemText(hwnd, 11), APP_NAME)
+            self.assertTrue(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_NOACTIVATE)
+            raise RuntimeError("test interrupted startup")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "settings.json").write_text('{"theme":"dark"}')
+            with patch.object(sys, "argv", ["main.py", "--data-dir", tmp]), \
+                    patch("portrait_pet.application.main", side_effect=fail_loading):
+                with self.assertRaisesRegex(RuntimeError, "interrupted startup"):
+                    main.main()
+        self.assertFalse(win32gui.IsWindow(handles[0]))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows Shell shortcuts")
     def test_repairs_only_our_pinned_and_implicit_shortcuts(self):
         import pythoncom
