@@ -6,7 +6,7 @@ from .pages import PortraitPage, page
 from .player import FramePlayer
 from .store import ORIGINAL_OUTFIT, read_json
 from .console import load_console_portrait
-from .widgets import button, card, combo, horizontal, label, textarea
+from .widgets import GenerationButton, button, card, combo, horizontal, label, textarea
 
 
 class WardrobePage(QWidget):
@@ -51,7 +51,7 @@ class WardrobePage(QWidget):
         self.transform_note = textarea("可选，例如使用淡蓝色缎带，布边细一些。脸部、发型和服装都会过渡到目标立绘。")
         self.transform_note.setAccessibleName("本次变装提示词")
         prompt_layout.addWidget(self.transform_note)
-        self.submit_transform = button("生成变装帧", self.generate_transform, "primary")
+        self.submit_transform = GenerationButton(self.studio, "生成变装帧", self.generate_transform)
         prompt_layout.addLayout(horizontal(label(f"生成 {TRANSFORM_COUNT} 帧 · {TRANSFORM_FRAME_MS} 毫秒 / 帧", "small"),
                                            None, self.submit_transform))
         layout.addWidget(prompt)
@@ -147,7 +147,7 @@ class WardrobePage(QWidget):
         self.source.setEnabled(available)
         self.target.setEnabled(available)
         self.transform_note.setEnabled(available)
-        self.submit_transform.setEnabled(bool(source and target and source != target and available))
+        self.submit_transform.update_state(bool(source and target and source != target))
 
     def wear_outfit(self):
         self.studio.wear_outfit(self.selected_id())

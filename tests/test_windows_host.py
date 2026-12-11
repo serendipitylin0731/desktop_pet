@@ -12,8 +12,10 @@ class WindowsHostTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows launch popup")
     def test_launch_popup_is_visible_before_workbench_and_closed_on_failure(self):
         import main
+        import win32api
         import win32con
         import win32gui
+        import win32process
         from portrait_pet import APP_NAME
 
         handles = []
@@ -21,6 +23,7 @@ class WindowsHostTest(unittest.TestCase):
             self.assertTrue(dark)
             hwnd = popup.hwnd
             handles.append(hwnd)
+            self.assertEqual(win32process.GetWindowThreadProcessId(hwnd)[0], win32api.GetCurrentThreadId())
             self.assertTrue(win32gui.IsWindowVisible(hwnd))
             self.assertIn("正在启动", win32gui.GetWindowText(hwnd))
             self.assertEqual(win32gui.GetDlgItemText(hwnd, 11), APP_NAME)

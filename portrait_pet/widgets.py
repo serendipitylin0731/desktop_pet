@@ -27,6 +27,35 @@ def button(text, action=None, style=""):
     return widget
 
 
+class GenerationButton(QPushButton):
+    def __init__(self, studio, text, action, style="primary", hint=""):
+        super().__init__(text)
+        self.studio = studio
+        self.caption = text
+        self.hint = hint
+        self.action = action
+        self.setObjectName(style)
+        self.setToolTip(hint)
+        self.clicked.connect(self.toggle_job)
+
+    def toggle_job(self):
+        if self.studio.job_button is self:
+            self.studio.cancel_job()
+        elif not self.studio.busy:
+            self.action()
+
+    def update_state(self, ready, caption=None, hint=None):
+        if self.studio.job_button is self:
+            stopping = self.studio.worker.cancelled.is_set()
+            self.setEnabled(not stopping)
+            self.setText("正在停止…" if stopping else "停止生成")
+            self.setToolTip("等待当前请求结束" if stopping else "停止本次生成")
+        else:
+            self.setEnabled(ready and not self.studio.busy)
+            self.setText(caption or self.caption)
+            self.setToolTip(self.hint if hint is None else hint)
+
+
 def combo(name):
     widget = QComboBox()
     view = QListView()

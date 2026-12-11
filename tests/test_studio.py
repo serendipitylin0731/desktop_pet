@@ -206,9 +206,13 @@ class StudioTest(unittest.TestCase):
                         raise RuntimeError("失败")
                     return "完成"
 
-                ui.start_job(task, ui.status)
+                trigger = ui.portrait_page.submit
+                ui.start_job(task, ui.status, trigger)
                 try:
                     self.assertTrue(ui.spinner.isVisible())
+                    self.assertEqual(trigger.text(), "停止生成")
+                    self.assertTrue(trigger.isEnabled())
+                    self.assertEqual([b for b in ui.findChildren(QPushButton) if b.text() == "停止生成"], [trigger])
                     first = ui.spinner.grab().toImage()
                     loop = QEventLoop()
                     ui.spinner.timer.timeout.connect(loop.quit)
@@ -216,13 +220,15 @@ class StudioTest(unittest.TestCase):
                     loop.exec()
                     self.assertNotEqual(first, ui.spinner.grab().toImage())
                     if outcome == "取消":
-                        ui.cancel.click()
+                        trigger.click()
                         self.assertTrue(ui.spinner.isVisible())
-                        self.assertFalse(ui.cancel.isEnabled())
+                        self.assertFalse(trigger.isEnabled())
+                        self.assertEqual(trigger.text(), "正在停止…")
                 finally:
                     release.set()
                     self.wait_job()
                 self.assertEqual(ui.status_text.text(), outcome)
+                self.assertEqual(trigger.text(), "生成立绘")
                 self.assertFalse(ui.spinner.isVisible())
                 self.assertFalse(ui.spinner.timer.isActive())
 
@@ -528,7 +534,7 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(panel.show_mask.isEnabled())
         self.assertFalse(panel.source.overlay_visible)
 
-    def test_new_photo_backfills_actions_and_can_resume_after_partial_failure(self):
+    def test_outfit_portrait_is_refined_before_explicit_resumable_motion_sync(self):
         p = self.add_pet()
         ui = self.ui
         photo = self.base / "input.png"
@@ -549,24 +555,72 @@ class StudioTest(unittest.TestCase):
         oid = p.create_outfit("新装")
         ui.wardrobe_page.refresh(oid)
         ui.load_photo(str(photo))
-        with patch("portrait_pet.workflow.generate", side_effect=[render_fixture(), idle_pair_fixture(), RuntimeError("中断")]) as api:
-            ui.portrait_page.submit.click()
+        panel = ui.portrait_page
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            panel.submit.click()
             self.wait_job()
             self.assertEqual(len(api.call_args_list[0].args[2]), 3)
-        new = p.outfit(oid).sprite
+            first = panel.versions.currentData()
+            self.assertIsNone(p.outfit(oid).sprite)
+            self.assertFalse(panel.sync.isEnabled())
+            panel.approve.click()
+            self.assertEqual(ui.stack.currentIndex(), 0)
+            self.assertTrue(panel.sync.isEnabled())
+            panel.note.setPlainText("袖口再宽一点")
+            panel.submit.click()
+            self.wait_job()
+            new = panel.versions.currentData()
+            self.assertNotEqual(first, new)
+            self.assertEqual(p.outfit(oid).sprite, first)
+            self.assertEqual(p.portrait_info(new)["base"], first)
+            self.assertFalse(panel.sync.isEnabled())
+            self.assertEqual(api.call_count, 2)
+            panel.approve.click()
+            self.assertFalse(ui.busy)
+            self.assertEqual(Library(self.base).lookup(p.id).outfit(oid).sprite, new)
+        self.assertEqual(panel.sync.text(), "同步动作（2）")
+        ui.set_stage(1)
+        motion.tree.setCurrentItem(motion.items["jump"])
+        self.assertFalse(motion.player.frames)
+        self.assertEqual(motion.actions.count(), 0)
+        self.assertIn("新装", motion.motion_badge.text())
+        ui.set_stage(0)
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), RuntimeError("中断")]):
+            panel.sync.click()
+            self.assertEqual(panel.sync.text(), "停止生成")
+            self.assertFalse(panel.submit.isEnabled())
+            self.wait_job()
         self.assertTrue(p.motion_paths("idle_stand", new))
         self.assertFalse(p.motion_paths("jump", new))
-        ui.set_stage(1)
-        self.assertTrue(motion.complete.isVisible())
+        self.assertEqual(panel.sync.text(), "同步动作（1）")
         with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
-            motion.complete.click()
+            panel.sync.click()
             self.wait_job()
             self.assertEqual(api.call_count, 1)
+        self.assertFalse(panel.sync.isEnabled())
+        self.assertFalse(p.completed_motions(first))
+        ui.set_stage(1)
         self.assertFalse(motion.complete.isVisible())
         self.assertEqual(old, {k: p.motion_paths(k)[0] for k in old})
-        self.assertTrue(p.motion_paths("jump", new))
-        motion.tree.setCurrentItem(motion.items["jump"])
-        self.assertEqual({motion.actions.itemData(i)[0] for i in range(motion.actions.count())}, {new, p.approved})
+        for oid, sprite in ((oid, new), (ORIGINAL_OUTFIT, p.approved)):
+            ui.set_stage(0)
+            ui.wardrobe_page.outfits.setCurrentIndex(ui.wardrobe_page.outfits.findData(oid))
+            ui.set_stage(1)
+            expected = p.motion_paths("jump", sprite)
+            self.assertEqual(motion.player.frames, p.playback_frames("jump", sprite, expected))
+            self.assertEqual(motion.actions.count(), 1)
+            self.assertEqual(motion.actions.currentData(), expected[0].parent.name)
+            motion.variant_saved("jump", new if sprite == p.approved else p.approved)
+            self.assertEqual(motion.sprite, sprite)
+            self.assertEqual(motion.player.frames[1], expected[1])
+        ui.set_stage(0)
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            panel.submit.click()
+            self.wait_job()
+            panel.approve.click()
+            self.assertFalse(ui.busy)
+            self.assertEqual(api.call_count, 1)
+            self.assertEqual(panel.sync.text(), "同步动作（2）")
 
     def test_motion_group_selection_and_prerequisite_tooltips(self):
         p = self.add_pet()
@@ -669,6 +723,7 @@ class StudioTest(unittest.TestCase):
         with patch("portrait_pet.workflow.generate", return_value=render_fixture()):
             wardrobe.portrait.submit.click()
             self.wait_job()
+        wardrobe.portrait.approve.click()
         outfit = a.outfit(wardrobe.selected_id())
         self.assertTrue(outfit.sprite)
         wardrobe.tabs.setCurrentIndex(1)
@@ -772,7 +827,8 @@ class StudioTest(unittest.TestCase):
         dest = p.portrait(variant)
         dest.parent.mkdir(parents=True)
         shutil.copyfile(src, dest)
-        p.add_outfit_version(other, variant)
+        p.add_portrait_candidate(other, variant)
+        p.select_outfit_version(other, variant)
         pet.refresh_assets()
         page.refresh()
         for field in page.intervals.values():

@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import INTERVAL_LIMITS, MEAN_INTERVALS, MOTION_BY_KEY, TRANSFORM_COUNT
+from .catalog import INTERVAL_LIMITS, MEAN_INTERVALS, MOTION_BY_KEY, TRANSFORM_COUNT, generation_order
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 ORIGINAL_OUTFIT = "original"
@@ -133,6 +133,8 @@ class Project:
         if entry is None:
             return None
         versions = self.outfit_versions(outfit_id)
+        if "active_version" in entry and entry["active_version"] is None:
+            return Outfit(outfit_id, entry["name"], None)
         selected = entry.get("active_version") or entry.get("selected", {}).get(self.approved)
         sprite = selected if selected in versions else next(iter(versions), None)
         return Outfit(outfit_id, entry["name"], sprite)
@@ -166,15 +168,20 @@ class Project:
             self.save()
         return outfit_id
 
-    def add_outfit_version(self, outfit_id, version):
+    def add_portrait_candidate(self, outfit_id, version):
         if not self.portrait(version).is_file():
             raise ValueError("服装立绘尚未生成完成。")
         with self._write_guard:
-            outfits = dict(self.data["outfits"])
-            entry = outfits[outfit_id]
-            outfits[outfit_id] = {**entry, "portraits": [*entry.get("portraits", []), version], "active_version": version}
-            write_json(self.meta, {**self.data, "outfits": outfits})
-            self.data["outfits"] = outfits
+            if outfit_id == ORIGINAL_OUTFIT:
+                changes = {"portraits": [*self.data.get("portraits", []), version]}
+            else:
+                outfits = dict(self.data["outfits"])
+                entry = outfits[outfit_id]
+                outfits[outfit_id] = {**entry, "portraits": [*entry.get("portraits", []), version],
+                                      "active_version": self.outfit(outfit_id).sprite}
+                changes = {"outfits": outfits}
+            write_json(self.meta, {**self.data, **changes})
+            self.data.update(changes)
 
     def select_outfit_version(self, outfit_id, version):
         if version not in self.outfit_versions(outfit_id):
@@ -189,14 +196,19 @@ class Project:
             write_json(self.meta, {**self.data, **changes})
             self.data.update(changes)
 
+    def completed_motions(self, sprite):
+        return {key for key in self.data.get("motion_versions", {}).get(sprite, {})
+                if key in MOTION_BY_KEY and self.motion_paths(key, sprite)}
+
     def motion_coverage(self):
-        return {o.sprite: {key for key in self.data.get("motion_versions", {}).get(o.sprite, {})
-                           if key in MOTION_BY_KEY and self.motion_paths(key, o.sprite)}
-                for o in self.outfits() if o.sprite}
+        return {o.sprite: self.completed_motions(o.sprite) for o in self.outfits() if o.sprite}
+
+    def motion_sync_plan(self, sprite, notes):
+        return generation_order(notes, self.completed_motions(sprite), MOTION_BY_KEY, batch=True)
 
     def motion_notes(self):
         # Recover the shared repertoire and its instructions from older per-outfit libraries.
-        notes = dict(self.data.get("motion_notes", {}))
+        notes = {k: v for k, v in self.data.get("motion_notes", {}).items() if k in MOTION_BY_KEY}
         for sprite, clips in self.data.get("motion_versions", {}).items():
             if not valid_id(sprite):
                 continue
