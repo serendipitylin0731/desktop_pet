@@ -1,10 +1,11 @@
 from functools import partial
 
-from PySide6.QtCore import QSize, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QListView, QListWidget, QListWidgetItem, QSizePolicy, QVBoxLayout, QWidget
 
 from .catalog import FRAME_MS
+from .worker import Worker
 from .widgets import Artboard, button, horizontal, label
 
 
@@ -13,6 +14,8 @@ class FramePlayer(QWidget):
         super().__init__()
         self.frames = []
         self.pixmaps = {}
+        self.thumbnail_job = None
+        self.thumbnails_ready = False
         self.loop = loop
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -51,18 +54,70 @@ class FramePlayer(QWidget):
 
     def set_frames(self, frames):
         self.pause()
+        if frames and frames == self.frames:
+            with QSignalBlocker(self.timeline):
+                self.timeline.setCurrentRow(0)
+            self.render_frame(0)
+            return
+        self.stop_thumbnails()
+        self.thumbnails_ready = False
         self.frames = frames
         self.pixmaps.clear()
         with QSignalBlocker(self.timeline):
             self.timeline.clear()
-            for index, path in enumerate(frames):
-                preview = QPixmap(str(path)).scaled(51, 51, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self.timeline.addItem(QListWidgetItem(QIcon(preview), f"{index + 1:02}"))
+            for index in range(len(frames)):
+                self.timeline.addItem(QListWidgetItem(f"{index + 1:02}"))
             if frames:
                 self.timeline.setCurrentRow(0)
+        if self.isVisible():
+            self.start_thumbnails()
         for action in (self.play, self.previous, self.next, self.zoom):
             action.setEnabled(bool(frames))
         self.render_frame(0)
+
+    def start_thumbnails(self):
+        if not self.frames or self.thumbnails_ready or self.thumbnail_job:
+            return
+        size = self.timeline.iconSize()
+        frames = self.frames
+
+        def thumbnails(progress, cancelled):
+            result = []
+            for path in frames:
+                if cancelled.is_set():
+                    break
+                image = QImage(str(path))
+                if not image.isNull():
+                    image = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                result.append(image)
+            return result
+
+        job = Worker(thumbnails)
+        self.thumbnail_job = job
+        job.succeeded.connect(self.show_thumbnails, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job.run)
+
+    def stop_thumbnails(self):
+        if self.thumbnail_job:
+            self.thumbnail_job.cancelled.set()
+            self.thumbnail_job = None
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.start_thumbnails()
+
+    def hideEvent(self, event):
+        self.stop_thumbnails()
+        super().hideEvent(event)
+
+    @Slot(object)
+    def show_thumbnails(self, images):
+        if self.thumbnail_job is None or self.sender() is not self.thumbnail_job:
+            return
+        self.thumbnail_job = None
+        self.thumbnails_ready = True
+        for index, image in enumerate(images):
+            self.timeline.item(index).setIcon(QIcon(QPixmap.fromImage(image)))
 
     def render_frame(self, index):
         if self.frames:

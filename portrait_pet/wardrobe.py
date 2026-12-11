@@ -141,8 +141,8 @@ class WardrobePage(QWidget):
     def choose_version(self):
         if version := self.version.currentData():
             self.studio.project.select_outfit_version(self.selected_id(), version)
-            self.studio.motion_page.refresh_outfits()
-            self.studio.desktop_page.refresh()
+            if 1 not in self.studio.pending_pages:
+                self.studio.motion_page.refresh_outfits()
             self.choose_outfit()
 
     def refresh_controls(self):

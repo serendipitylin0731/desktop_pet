@@ -66,10 +66,10 @@ def textarea(placeholder):
 
 
 class GenerationSpinner(QWidget):
-    def __init__(self):
+    def __init__(self, *, size=20, description="正在生成"):
         super().__init__()
-        self.setFixedSize(20, 20)
-        self.setAccessibleName("正在生成")
+        self.setFixedSize(size, size)
+        self.setAccessibleName(description)
         self.angle = 0
         self.timer = QTimer(self, interval=40)
         self.timer.timeout.connect(self.advance)
@@ -98,6 +98,18 @@ class GenerationSpinner(QWidget):
             painter.drawArc(ring, self.angle * 16, 112 * 16)
 
 
+def selection_overlay(selection, size):
+    if not selection or size.isEmpty() or not Path(selection).is_file():
+        return QImage()
+    with Image.open(selection) as source:
+        mask = source.convert("L")
+    if mask.size != (size.width(), size.height()):
+        return QImage()
+    tint = Image.new("RGBA", mask.size, (235, 100, 60, 0))
+    tint.putalpha(mask.point(lambda value: round(value * 0.51)))
+    return QImage(tint.tobytes(), mask.width, mask.height, mask.width * 4, QImage.Format_RGBA8888).copy()
+
+
 class Artboard(QWidget):
     dropped = Signal(str)
     edited = Signal()
@@ -122,14 +134,7 @@ class Artboard(QWidget):
 
     def set_image(self, path=None, selection=None):
         self.set_pixmap(QPixmap(str(path)) if path and Path(path).is_file() else QPixmap())
-        self.overlay = QImage()
-        if selection and Path(selection).is_file() and not self.pixmap.isNull():
-            with Image.open(selection) as f:
-                mask = f.convert("L")
-            if mask.size == (self.pixmap.width(), self.pixmap.height()):
-                tint = Image.new("RGBA", mask.size, (235, 100, 60, 0))
-                tint.putalpha(mask.point(lambda v: round(v * 0.51)))
-                self.overlay = QImage(tint.tobytes(), mask.width, mask.height, mask.width * 4, QImage.Format_RGBA8888).copy()
+        self.overlay = selection_overlay(selection, self.pixmap.size())
         self.update()
 
     def set_pixmap(self, pixmap):

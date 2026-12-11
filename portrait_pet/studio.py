@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QScrollArea,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 from . import APP_NAME
 from .catalog import ASSETS, MOTION_BY_KEY
 from .chrome import TitleBar
+from .console import ConsoleLoadingPage, load_console_portrait
 from .credentials import encrypted_key, load_key
 from .home import HomePage
 from .imaging import load_photo, save_png
@@ -38,6 +39,9 @@ class Studio(QMainWindow):
         self.exit_pending = False
         self.project = None
         self.console = None
+        self.console_build = None
+        self.opening = None
+        self.pending_pages = set()
         provider = environment_config()
         self.provider = Provider(load_key(library.settings.get("api_key")) or provider.key,
                                  library.settings.get("model") or provider.model)
@@ -68,6 +72,8 @@ class Studio(QMainWindow):
         self.views = QStackedWidget()
         self.home = HomePage(self)
         self.views.addWidget(self.home)
+        self.loading_page = ConsoleLoadingPage()
+        self.views.addWidget(self.loading_page)
         layout.addWidget(self.views, 1)
         footer = QFrame()
         footer.setObjectName("appFooter")
@@ -88,11 +94,10 @@ class Studio(QMainWindow):
         layout.addWidget(footer)
 
     def build_console(self):
-        self.console = QWidget()
-        self.views.addWidget(self.console)
+        console = QWidget()
         shell = horizontal(spacing=0)
         shell.setContentsMargins(0, 0, 0, 0)
-        self.console.setLayout(shell)
+        console.setLayout(shell)
         rail = QWidget()
         rail.setObjectName("rail")
         rail.setFixedWidth(213)
@@ -126,12 +131,11 @@ class Studio(QMainWindow):
         content.setSpacing(9)
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.portrait_page = PortraitPage(self)
-        self.motion_page = MotionPage(self)
-        self.motion_saved.connect(self.motion_page.motion_saved)
-        self.wardrobe_page = WardrobePage(self)
-        self.desktop_page = DesktopPage(self)
-        for stage in (self.portrait_page, self.motion_page, self.wardrobe_page, self.desktop_page):
+        for attr, page_type in (("portrait_page", PortraitPage), ("motion_page", MotionPage),
+                                ("wardrobe_page", WardrobePage), ("desktop_page", DesktopPage)):
+            yield  # Let Qt paint the transition between constructing each panel.
+            stage = page_type(self)
+            setattr(self, attr, stage)
             scroll = QScrollArea()
             scroll.setFrameShape(QFrame.NoFrame)
             scroll.setWidgetResizable(True)
@@ -140,11 +144,15 @@ class Studio(QMainWindow):
             self.stack.addWidget(scroll)
         content.addWidget(self.stack, 1)
         shell.addWidget(main, 1)
+        self.motion_saved.connect(self.motion_page.motion_saved)
+        self.views.addWidget(console)
+        self.console = console
         self.update_provider_label()
 
     def show_home(self):
         if self.busy:
             return
+        self.opening = None
         if self.console:
             self.motion_page.pause()
             self.wardrobe_page.pause()
@@ -159,26 +167,69 @@ class Studio(QMainWindow):
             self.enter_project(self.library.create(name[:42]))
 
     def enter_project(self, project):
-        if self.busy:
+        if self.busy or self.opening is not None:
             return
-        same_project = self.console and self.project is project
-        self.project = project
-        if not self.console:
-            self.build_console()
-        self.pet_name.setText(project.name)
+        same_project = self.console is not None and self.project is project
+        self.loading_page.title.setText(project.name)
         self.chrome.set_location(project.name)
-        self.views.setCurrentWidget(self.console)
-        if not same_project:
-            self.portrait_page.set_project()
-            self.motion_page.set_project()
-            self.wardrobe_page.set_project()
-        self.desktop_page.sync_settings()
-        self.desktop_page.refresh()
-        if not same_project:
+        self.status_text.clear()
+        self.views.setCurrentWidget(self.loading_page)
+
+        def prepare(progress, cancelled):
+            portrait = None if same_project else load_console_portrait(project)
+            return project, portrait
+
+        worker = Worker(prepare)
+        self.opening = worker
+        worker.succeeded.connect(self.console_loaded, Qt.QueuedConnection)
+        worker.failed.connect(self.console_failed, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(worker.run)
+
+    @Slot(object)
+    def console_loaded(self, result):
+        if self.sender() is not self.opening or self.opening is None:
+            return
+        self.finish_open(self.opening, result)
+
+    def finish_open(self, worker, result):
+        if worker is not self.opening:
+            return
+        if self.console is None:
+            if self.console_build is None:
+                self.console_build = self.build_console()
+            try:
+                next(self.console_build)
+            except StopIteration:
+                self.console_build = None
+            else:
+                QTimer.singleShot(0, self, lambda: self.finish_open(worker, result))
+                return
+        project, portrait = result
+        self.project = project
+        self.pet_name.setText(project.name)
+        if portrait is not None:
+            self.pending_pages = {1, 2}
+            self.portrait_page.set_project(portrait)
             self.set_stage(0)
-        self.status("可以导入半身或全身照片。" if not project.source.is_file() else "已载入桌宠。")
+        elif self.stack.currentIndex() == 3:
+            self.set_stage(3)
+        elif self.stack.currentIndex() == 2:
+            self.wardrobe_page.refresh_controls()
+        self.opening = None
+        self.views.setCurrentWidget(self.console)
+        self.status("可以导入半身或全身照片。" if self.portrait_page.source.pixmap.isNull() else "已载入桌宠。")
+
+    @Slot(str)
+    def console_failed(self, message):
+        if self.sender() is self.opening and self.opening is not None:
+            self.show_home()
+            self.status(f"无法打开控制台。{message}", True)
 
     def set_stage(self, index):
+        if index in self.pending_pages:
+            page = self.motion_page if index == 1 else self.wardrobe_page
+            page.set_project()
+            self.pending_pages.remove(index)
         self.nav.button(index).setChecked(True)
         self.stack.setCurrentIndex(index)
         if index != 1:
@@ -191,9 +242,11 @@ class Studio(QMainWindow):
 
     def pet_changed(self):
         self.home.refresh()
-        if self.console:
-            self.desktop_page.refresh()
-            self.wardrobe_page.refresh_controls()
+        if self.console and self.views.currentWidget() is self.console:
+            if self.stack.currentIndex() == 3:
+                self.desktop_page.refresh()
+            if 2 not in self.pending_pages:
+                self.wardrobe_page.refresh_controls()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -346,9 +399,7 @@ class Studio(QMainWindow):
         self.project.data["approved"] = version
         self.project.save()
         self.portrait_page.refresh_versions(version)
-        self.motion_page.set_project()
-        self.wardrobe_page.set_project()
-        self.desktop_page.refresh()
+        self.pending_pages = {1, 2}
         self.set_stage(1)
         self.status("已选用立绘。可制作动作、添加服装或部署到桌面。")
 
@@ -405,7 +456,8 @@ class Studio(QMainWindow):
         def done(version):
             p.add_outfit_version(outfit.id, base, version)
             self.wardrobe_page.refresh(outfit.id)
-            self.motion_page.refresh_outfits()
+            if 1 not in self.pending_pages:
+                self.motion_page.refresh_outfits()
             self.status("服装已生成。可以穿到桌面，或在变装帧页制作过渡。")
 
         self.start_job(task, done)
@@ -475,8 +527,10 @@ class Studio(QMainWindow):
 
     def job_cleanup(self):
         self.thread = self.worker = self.callback = None
-        self.motion_page.refresh_versions()
-        self.desktop_page.refresh()
+        if 1 not in self.pending_pages:
+            self.motion_page.refresh_versions()
+        if self.stack.currentIndex() == 3:
+            self.desktop_page.refresh()
         self.refresh_busy()
         if self.exit_pending:
             QApplication.quit()
@@ -494,8 +548,10 @@ class Studio(QMainWindow):
         self.back.setEnabled(not self.busy)
         self.config_button.setEnabled(not self.busy)
         self.portrait_page.refresh_controls()
-        self.motion_page.refresh_catalog()
-        self.wardrobe_page.refresh_controls()
+        if 1 not in self.pending_pages:
+            self.motion_page.refresh_catalog()
+        if 2 not in self.pending_pages:
+            self.wardrobe_page.refresh_controls()
 
     def activate_project(self, project):
         if not self.busy and self.pet.start(project):

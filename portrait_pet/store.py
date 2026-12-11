@@ -50,6 +50,16 @@ def valid_id(value):
     return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
 
 
+def numbered_frames(folder, count):
+    names = [f"f{i:02}.png" for i in range(1, count + 1)]
+    try:
+        with os.scandir(folder) as entries:
+            files = {os.path.normcase(entry.name): entry.name for entry in entries if entry.is_file()}
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [folder / files[name] for name in names] if files.keys() >= set(names) else []
+
+
 class Project:
     def __init__(self, folder):
         self.folder = folder
@@ -176,8 +186,7 @@ class Project:
         active = self.data.get("motion_versions", {}).get(sprite, {}).get(action)
         if not valid_id(active):
             return []
-        paths = [folder / active / f"f{i:02}.png" for i in range(1, MOTION_BY_KEY[action].count + 1)]
-        return paths if all(path.is_file() for path in paths) else []
+        return numbered_frames(folder / active, MOTION_BY_KEY[action].count)
 
     def select_motion(self, action, version, sprite=None):
         sprite = sprite or self.approved
@@ -201,8 +210,8 @@ class Project:
         folder = self.transform_dir(source, target)
         version = read_json(folder / "active.json").get("version")
         if valid_id(version):
-            paths = [folder / version / f"f{i:02}.png" for i in range(1, TRANSFORM_COUNT + 1)]
-            if all(path.is_file() for path in paths):
+            paths = numbered_frames(folder / version, TRANSFORM_COUNT)
+            if paths:
                 return paths
         return list(reversed(self.transform_paths(target, source))) if allow_reverse else []
 

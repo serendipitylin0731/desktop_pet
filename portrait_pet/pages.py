@@ -81,12 +81,17 @@ class PortraitPage(QWidget):
         self.brush_bar.setVisible(enabled)
         self.photo_hint.setText("涂亮要保留的人，覆盖脸、衣服和可见的手脚。" if enabled else self.input_limits)
 
-    def set_project(self):
+    def set_project(self, portrait):
         self.mark.setChecked(False)
         self.revise.setChecked(True)
         self.note.clear()
-        self.refresh_photo()
-        self.refresh_versions()
+        self.source.set_pixmap(QPixmap.fromImage(portrait.photo))
+        self.source.overlay = portrait.overlay
+        self.fill_versions(portrait.versions, portrait.approved, portrait.approved)
+        self.preview.set_pixmap(QPixmap.fromImage(portrait.preview))
+        self.note.setPlainText(portrait.note)
+        self.set_version_badge(portrait.approved)
+        self.set_controls(not portrait.photo.isNull(), not portrait.overlay.isNull(), portrait.approved)
 
     def refresh_photo(self):
         p = self.studio.project
@@ -94,35 +99,40 @@ class PortraitPage(QWidget):
         self.refresh_controls()
 
     def refresh_controls(self):
-        p, busy = self.studio.project, self.studio.busy
-        exists = p.source.is_file()
-        self.source_badge.setText("已选定人物" if p.selection.is_file() else ("已导入" if exists else "未导入"))
+        p = self.studio.project
+        self.set_controls(p.source.is_file(), p.selection.is_file(), p.approved)
+
+    def set_controls(self, exists, has_selection, approved):
+        busy = self.studio.busy
+        self.source_badge.setText("已选定人物" if has_selection else ("已导入" if exists else "未导入"))
         self.upload.setEnabled(not busy)
         self.mark.setEnabled(exists and not busy)
         self.source.setEnabled(not busy)
-        self.clear.setEnabled(p.selection.is_file() and not busy)
+        self.clear.setEnabled(has_selection and not busy)
         self.submit.setEnabled(exists and not busy)
         self.note.setEnabled(not busy)
         selected = self.versions.currentData()
-        self.approve.setEnabled(bool(selected and selected != p.approved) and not busy)
+        self.approve.setEnabled(bool(selected and selected != approved) and not busy)
         self.revise.setEnabled(bool(selected) and not busy)
         self.versions.setEnabled(bool(selected) and not busy)
         self.zoom.setEnabled(bool(selected))
 
     def refresh_versions(self, chosen=None):
         p = self.studio.project
-        previous = chosen or p.approved
-        versions = p.portraits()
+        approved = p.approved
+        self.fill_versions(p.portraits(), approved, chosen or approved)
+        self.version_changed()
+
+    def fill_versions(self, versions, approved, previous):
         with QSignalBlocker(self.versions):
             self.versions.clear()
             for number, version in zip(range(len(versions), 0, -1), versions):
-                selected = " · 已选用" if version == p.approved else ""
+                selected = " · 已选用" if version == approved else ""
                 self.versions.addItem(f"版本 {number:02}{selected}", version)
             if not versions:
                 self.versions.addItem("暂无立绘")
             index = self.versions.findData(previous)
             self.versions.setCurrentIndex(max(0, index))
-        self.version_changed()
 
     def version_changed(self):
         p = self.studio.project
@@ -130,8 +140,12 @@ class PortraitPage(QWidget):
         self.preview.set_image(p.portrait(version) if version else None)
         if version:
             self.note.setPlainText(p.portrait_info(version).get("note", ""))
-        self.portrait_badge.setText("已选用" if version and version == p.approved else ("候选版本" if version else "待生成"))
+        self.set_version_badge(p.approved)
         self.refresh_controls()
+
+    def set_version_badge(self, approved):
+        version = self.versions.currentData()
+        self.portrait_badge.setText("已选用" if version and version == approved else ("候选版本" if version else "待生成"))
 
 
 class MotionPage(QWidget):

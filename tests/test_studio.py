@@ -6,12 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEventLoop, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QColor, QIcon, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSystemTrayIcon
 
 from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS
+from portrait_pet.console import load_console_portrait
 from portrait_pet.credentials import encrypted_key, load_key
 from portrait_pet.pet import DesktopPet
 from portrait_pet.seedream import Provider
@@ -42,6 +43,7 @@ class StudioTest(unittest.TestCase):
     def close_ui(self):
         self.pet.stop()
         self.ui.hide()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
         for widget in (self.ui, self.pet):
             widget.deleteLater()
         self.app.processEvents()
@@ -52,9 +54,18 @@ class StudioTest(unittest.TestCase):
         add = self.ui.home.content.itemAt(self.ui.home.content.count() - 2).widget().findChild(QPushButton, "addPet")
         with patch("portrait_pet.studio.QInputDialog.getText", return_value=(name, True)):
             add.click()
-        self.app.processEvents()
+        self.wait_open()
         self.assertEqual(self.ui.project.name, name)
         return self.ui.project
+
+    def wait_open(self):
+        if self.ui.opening:
+            loop = QEventLoop()
+            self.ui.views.currentChanged.connect(loop.quit)
+            QTimer.singleShot(5000, loop, loop.quit)
+            loop.exec()
+            self.ui.views.currentChanged.disconnect(loop.quit)
+        self.assertIsNone(self.ui.opening)
 
     def wait_job(self):
         if self.ui.busy:
@@ -63,6 +74,86 @@ class StudioTest(unittest.TestCase):
             QTimer.singleShot(15_000, loop, loop.quit)
             loop.exec()
         self.assertFalse(self.ui.busy, "generation thread did not finish")
+
+    def test_open_console_animates_while_reading_and_preserves_the_selected_pet(self):
+        ui = self.ui
+        first = self.library.create("云朵")
+        first.source.write_bytes(render_fixture())
+        ui.show_home()
+        self.app.processEvents()
+        open_button = next(b for b in ui.home.findChildren(QPushButton)
+                           if b.isVisible() and b.text() == "打开控制台")
+        release = threading.Event()
+        def slow_read(project):
+            if not release.wait(5):
+                raise RuntimeError("read timed out")
+            return load_console_portrait(project)
+
+        with patch("portrait_pet.studio.load_console_portrait", side_effect=slow_read) as read:
+            open_button.click()
+            try:
+                self.assertIs(ui.views.currentWidget(), ui.loading_page)
+                self.assertEqual(ui.loading_page.title.text(), first.name)
+                indicator = ui.loading_page.spinner
+                self.assertTrue(indicator.isVisible())
+                start = indicator.grab().toImage()
+                ui.enter_project(first)
+                loop = QEventLoop()
+                indicator.timer.timeout.connect(loop.quit)
+                QTimer.singleShot(2000, loop, loop.quit)
+                loop.exec()
+                self.assertNotEqual(start, indicator.grab().toImage())
+            finally:
+                release.set()
+                self.wait_open()
+            read.assert_called_once_with(first)
+        self.assertIs(ui.views.currentWidget(), ui.console)
+        self.assertFalse(indicator.timer.isActive())
+        self.assertIs(ui.project, first)
+        self.assertFalse(ui.portrait_page.source.pixmap.isNull())
+
+        ui.set_stage(1)
+        ui.motion_page.note.setPlainText("保留待办提示")
+        ui.show_home()
+        ui.enter_project(first)
+        self.wait_open()
+        self.assertEqual(ui.stack.currentIndex(), 1)
+        self.assertEqual(ui.motion_page.note.toPlainText(), "保留待办提示")
+        other = self.add_pet("阿远")
+        self.assertIs(ui.project, other)
+        self.assertTrue(ui.portrait_page.source.pixmap.isNull())
+        ui.set_stage(1)
+        self.assertEqual(ui.motion_page.note.toPlainText(), "")
+
+    def test_thumbnail_jobs_cannot_overwrite_a_new_timeline(self):
+        self.add_pet()
+        self.ui.set_stage(1)
+        player = self.ui.motion_page.player
+        for color in ("red", "blue"):
+            image = QImage(100, 100, QImage.Format_RGB32)
+            image.fill(QColor(color))
+            path = self.base / f"{color}.png"
+            self.assertTrue(image.save(str(path)))
+            player.set_frames([path])
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        self.assertIsNone(player.thumbnail_job)
+        thumb = player.timeline.item(0).icon().pixmap(32, 32).toImage()
+        self.assertEqual(thumb.pixelColor(16, 16), QColor("blue"))
+
+    def test_console_read_failure_returns_to_shelf_and_allows_retry(self):
+        ui = self.ui
+        pet = self.library.create("云朵")
+        with patch("portrait_pet.studio.load_console_portrait", side_effect=OSError("无法读取素材")):
+            ui.enter_project(pet)
+            self.wait_open()
+        self.assertIs(ui.views.currentWidget(), ui.home)
+        self.assertIn("无法读取素材", ui.status_text.text())
+        self.assertFalse(ui.loading_page.spinner.timer.isActive())
+        ui.enter_project(pet)
+        self.wait_open()
+        self.assertIs(ui.project, pet)
+        self.assertIs(ui.views.currentWidget(), ui.console)
 
     def test_spinner_tracks_worker_through_success_failure_and_cancel(self):
         self.add_pet()

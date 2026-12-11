@@ -1,0 +1,54 @@
+from dataclasses import dataclass
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+from .catalog import ASSETS
+from .widgets import GenerationSpinner, label, selection_overlay
+
+
+@dataclass
+class ConsolePortrait:
+    photo: QImage
+    overlay: QImage
+    versions: list[str]
+    approved: str | None
+    preview: QImage
+    note: str
+
+
+def load_console_portrait(project):
+    versions = project.portraits()
+    approved = project.approved
+    selected = approved if approved in versions else next(iter(versions), None)
+    photo = QImage(str(project.source)) if project.source.is_file() else QImage()
+    return ConsolePortrait(
+        photo, selection_overlay(project.selection, photo.size()), versions, approved,
+        QImage(str(project.portrait(selected))) if selected else QImage(),
+        project.portrait_info(selected).get("note", "") if selected else "",
+    )
+
+
+class ConsoleLoadingPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("workflowPage")
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.setSpacing(16)
+        self.spinner = GenerationSpinner(size=78, description="正在打开控制台")
+        emblem = QLabel(self.spinner)
+        emblem.setAlignment(Qt.AlignCenter)
+        emblem.setGeometry(self.spinner.rect())
+        mark = QPixmap(str(ASSETS / "logo.png"))
+        ratio = self.devicePixelRatioF()
+        mark = mark.scaled(round(44 * ratio), round(44 * ratio), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        mark.setDevicePixelRatio(ratio)
+        emblem.setPixmap(mark)
+        layout.addWidget(self.spinner, alignment=Qt.AlignHCenter)
+        self.spinner.show()
+        self.title = label("", "consoleName", wrap=True)
+        self.title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.title)
+        layout.addWidget(label("正在打开控制台…", "muted"), alignment=Qt.AlignHCenter)
