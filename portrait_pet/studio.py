@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QScrollArea,
@@ -17,7 +17,7 @@ from .pages import DesktopPage, MotionPage, PortraitPage
 from .seedream import DEFAULT_MODELS, Provider, environment_config
 from .store import ORIGINAL_OUTFIT
 from .wardrobe import WardrobePage
-from .widgets import Artboard, button, combo, horizontal, label
+from .widgets import Artboard, GenerationSpinner, button, combo, horizontal, label
 from .worker import Worker
 from .workflow import make_motion, make_outfit, make_portrait, make_transform
 
@@ -26,6 +26,8 @@ STAGES = ("照片与立绘", "动作帧", "衣柜", "放到桌面")
 
 
 class Studio(QMainWindow):
+    motion_saved = Signal(str)
+
     def __init__(self, library, pet):
         super().__init__()
         self.library = library
@@ -76,6 +78,8 @@ class Studio(QMainWindow):
         self.status_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.cancel = button("停止生成", self.cancel_job, "quiet")
         self.cancel.hide()
+        self.spinner = GenerationSpinner()
+        footer_layout.addWidget(self.spinner)
         footer_layout.addWidget(self.status_text, 1)
         footer_layout.addWidget(self.cancel)
         self.grip = QSizeGrip(self)
@@ -124,6 +128,7 @@ class Studio(QMainWindow):
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.portrait_page = PortraitPage(self)
         self.motion_page = MotionPage(self)
+        self.motion_saved.connect(self.motion_page.motion_saved)
         self.wardrobe_page = WardrobePage(self)
         self.desktop_page = DesktopPage(self)
         for stage in (self.portrait_page, self.motion_page, self.wardrobe_page, self.desktop_page):
@@ -364,6 +369,7 @@ class Studio(QMainWindow):
                     break
                 version = make_motion(p, portrait, MOTION_BY_KEY[key], provider, drafts[key], progress, cancelled)
                 p.select_motion(key, version, portrait)
+                self.motion_saved.emit(key)
                 completed += 1
             return completed
 
@@ -450,6 +456,7 @@ class Studio(QMainWindow):
         self.worker.finished.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.job_cleanup)
         self.thread.finished.connect(self.thread.deleteLater)
+        self.status("正在准备生成……")
         self.refresh_busy()
         self.thread.start()
 
@@ -481,6 +488,7 @@ class Studio(QMainWindow):
             self.status("已请求停止，等待当前生图请求返回。已送出的请求可能计费。")
 
     def refresh_busy(self):
+        self.spinner.setVisible(self.busy)
         self.cancel.setVisible(self.busy)
         self.cancel.setEnabled(self.busy)
         self.back.setEnabled(not self.busy)

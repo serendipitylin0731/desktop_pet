@@ -1,6 +1,6 @@
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QPalette, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QSizePolicy, QSlider, QTreeWidget,
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Slot
+from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS, MOTIONS, MOTION_BY_KEY, OPACITY_OPTIONS, SCALE_OPTIONS
@@ -150,12 +150,33 @@ class MotionPage(QWidget):
         sidebar, side_layout = card("动作预设")
         sidebar.setMinimumWidth(210)
         sidebar.setMaximumWidth(260)
+        ring_path = str(ASSETS / "motion-generated.svg")
+        self.generated_icon = QIcon(ring_path)
+        self.generated_icon.addFile(ring_path, QSize(), QIcon.Selected)
+        legend = horizontal(spacing=5)
+        for icon, caption in ((QIcon(str(ASSETS / "motion-queued.svg")), "待生成"),
+                              (self.generated_icon, "已生成")):
+            mark = label("")
+            mark.setPixmap(icon.pixmap(QSize(18, 18), self.devicePixelRatioF()))
+            legend.addWidget(mark)
+            legend.addWidget(label(caption, "small"))
+            legend.addSpacing(5)
+        legend.addStretch()
+        side_layout.addLayout(legend)
         self.tree = QTreeWidget()
+        self.tree.setObjectName("motionCatalog")
         self.tree.setAccessibleName("动作预设")
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(13)
         self.tree.setUniformRowHeights(True)
-        self.tree.setColumnCount(1)
+        self.tree.setColumnCount(2)
+        self.tree.setIconSize(QSize(20, 20))
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
+        header.resizeSection(1, 32)
         self.tree.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.tree.setMinimumHeight(228)
         palette = self.tree.palette()
@@ -255,10 +276,24 @@ class MotionPage(QWidget):
         with QSignalBlocker(self.tree):
             for motion in MOTIONS:
                 available = bool(sprite and p.motion_paths(motion.key, sprite))
-                self.items[motion.key].setText(0, f"{motion.label}  ·  {motion.count}  {'✓' if available else ''}")
+                self.set_generated(motion.key, available)
         self.note.setEnabled(bool(sprite) and not busy)
         self.submit.setEnabled(bool(sprite and self.key) and not busy)
         self.actions.setEnabled(self.actions.count() > 0 and not busy)
+        self.update_batch()
+
+    def set_generated(self, key, generated):
+        item = self.items[key]
+        status = "已生成" if generated else "未生成"
+        item.setIcon(1, self.generated_icon if generated else QIcon())
+        item.setToolTip(1, status)
+        item.setData(0, Qt.AccessibleDescriptionRole, status)
+
+    @Slot(str)
+    def motion_saved(self, key):
+        with QSignalBlocker(self.tree):
+            self.set_generated(key, True)
+            self.items[key].setCheckState(0, Qt.Unchecked)
         self.update_batch()
 
     def choose_action(self, current, *_):

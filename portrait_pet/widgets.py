@@ -2,7 +2,7 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
-from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListView, QPlainTextEdit,
                                QPushButton, QVBoxLayout, QWidget)
@@ -63,6 +63,39 @@ def textarea(placeholder):
     edit.setTabChangesFocus(True)
     edit.setFixedHeight(72)
     return edit
+
+
+class GenerationSpinner(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(20, 20)
+        self.setAccessibleName("正在生成")
+        self.angle = 0
+        self.timer = QTimer(self, interval=40)
+        self.timer.timeout.connect(self.advance)
+        self.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.angle = 0
+        self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def advance(self):
+        self.angle = (self.angle - 15) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        ring = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor("#dfd4c7"), 2))
+            painter.drawEllipse(ring)
+            painter.setPen(QPen(QColor("#9e482b"), 2.5, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(ring, self.angle * 16, 112 * 16)
 
 
 class Artboard(QWidget):

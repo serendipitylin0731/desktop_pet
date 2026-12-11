@@ -1,11 +1,13 @@
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QSystemTrayIcon
 
@@ -14,6 +16,7 @@ from portrait_pet.pet import DesktopPet
 from portrait_pet.seedream import Provider
 from portrait_pet.store import Library
 from portrait_pet.studio import Studio
+from portrait_pet.workflow import Stopped
 from test_pipeline import render_fixture
 
 
@@ -60,6 +63,43 @@ class StudioTest(unittest.TestCase):
             loop.exec()
         self.assertFalse(self.ui.busy, "generation thread did not finish")
 
+    def test_spinner_tracks_worker_through_success_failure_and_cancel(self):
+        self.add_pet()
+        ui = self.ui
+        self.assertFalse(ui.spinner.isVisible())
+        for outcome in ("完成", "失败", "取消"):
+            with self.subTest(outcome=outcome):
+                release = threading.Event()
+
+                def task(progress, cancelled):
+                    if not release.wait(10):
+                        raise RuntimeError("worker timed out")
+                    if cancelled.is_set():
+                        raise Stopped("取消")
+                    if outcome == "失败":
+                        raise RuntimeError("失败")
+                    return "完成"
+
+                ui.start_job(task, ui.status)
+                try:
+                    self.assertTrue(ui.spinner.isVisible())
+                    first = ui.spinner.grab().toImage()
+                    loop = QEventLoop()
+                    ui.spinner.timer.timeout.connect(loop.quit)
+                    QTimer.singleShot(2500, loop, loop.quit)
+                    loop.exec()
+                    self.assertNotEqual(first, ui.spinner.grab().toImage())
+                    if outcome == "取消":
+                        ui.cancel.click()
+                        self.assertTrue(ui.spinner.isVisible())
+                        self.assertFalse(ui.cancel.isEnabled())
+                finally:
+                    release.set()
+                    self.wait_job()
+                self.assertEqual(ui.status_text.text(), outcome)
+                self.assertFalse(ui.spinner.isVisible())
+                self.assertFalse(ui.spinner.timer.isActive())
+
     def test_user_flow_with_mocked_images(self):
         p, ui = self.add_pet(), self.ui
         path = self.base / "source.png"
@@ -81,10 +121,23 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(p.approved)
         self.assertEqual(ui.stack.currentIndex(), 1)
         page = ui.motion_page
-        page.tree.setCurrentItem(page.items["jump"])
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
-            page.submit.click()
+        jump, nod = page.items["jump"], page.items["nod"]
+        page.tree.setCurrentItem(jump)
+        self.assertTrue(jump.icon(1).isNull())
+        QTest.keyClick(page.tree, Qt.Key_Space)
+        nod.setCheckState(0, Qt.Checked)
+        self.assertEqual(page.selected_keys(), ["jump", "nod"])
+        with patch("portrait_pet.workflow.generate", side_effect=[render_fixture(4), RuntimeError("模拟失败")]):
+            page.batch.click()
             self.wait_job()
+        self.assertEqual(page.selected_keys(), ["nod"])
+        ring = jump.icon(1)
+        self.assertFalse(ring.pixmap(20, 20).isNull())
+        self.assertEqual(ring.pixmap(20, 20, QIcon.Selected).toImage(), ring.pixmap(20, 20).toImage())
+        self.assertTrue(nod.icon(1).isNull())
+        QTest.keyClick(page.tree, Qt.Key_Space)
+        self.assertIn("jump", page.selected_keys())
+        self.assertEqual(jump.data(0, Qt.AccessibleDescriptionRole), "已生成")
         self.assertEqual(page.player.timeline.count(), 16)
         page.player.next.click()
         self.assertEqual(page.player.timeline.currentRow(), 1)
@@ -116,6 +169,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.library.settings["pet_defaults"]["scale"], 150)
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "action")
+        self.assertEqual(page.player.timer.interval(), self.pet.frame_timer.interval())
         for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.mode, "idle")
@@ -178,6 +232,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(ui.home.content.itemAt(0).widget().objectName(), "pinnedPet")
         self.assertTrue(ui.pet.switch_outfit(outfit.id))
         self.assertEqual(ui.pet.current, "outfit_change")
+        self.assertEqual(wardrobe.player.timer.interval(), ui.pet.frame_timer.interval())
         for _ in frames:
             ui.pet.advance()
         self.assertEqual(ui.pet.sprite, outfit.sprite)
