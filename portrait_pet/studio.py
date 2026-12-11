@@ -17,13 +17,13 @@ from .imaging import load_photo, save_png
 from .pages import DesktopPage, MotionPage
 from .dialogs import StudioDialog, ask_name
 from . import startup
-from .seedream import DEFAULT_MODELS, Provider, environment_config
-from .store import ORIGINAL_OUTFIT
+from .seedream import DEFAULT_MODELS, DEFAULT_REVIEW_MODEL, Provider, environment_config
+from .store import ORIGINAL_OUTFIT, read_json, write_json
 from .theme import apply_theme
 from .wardrobe import WardrobePage
 from .widgets import Artboard, GenerationSpinner, button, combo, horizontal, label
 from .worker import Worker
-from .workflow import Stopped, make_motion, make_portrait, make_transform
+from .workflow import Stopped, audit_sitting_anchor, make_motion, make_portrait, make_transform
 
 
 STAGES = ("衣柜", "动作", "部署")
@@ -54,7 +54,9 @@ class Studio(QMainWindow):
         self.startup_boxes = []
         provider = environment_config()
         self.provider = Provider(load_key(library.settings.get("api_key")) or provider.key,
-                                 library.settings.get("model") or provider.model)
+                                 library.settings.get("model") or provider.model,
+                                 library.settings.get("review_model") or provider.review_model,
+                                 load_key(library.settings.get("review_key")) or provider.review_key)
         self.photo_directory = QStandardPaths.writableLocation(QStandardPaths.PicturesLocation)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
@@ -97,9 +99,14 @@ class Studio(QMainWindow):
         feedback.setTextInteractionFlags(Qt.TextSelectableByMouse)
         footer_layout.addWidget(feedback)
         footer_layout.addStretch()
-        self.status_text.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        footer_layout.addWidget(self.spinner)
-        footer_layout.addWidget(self.status_text)
+        self.notice = QWidget()
+        self.deploy_stop = button("停止生成", self.cancel_job, "quiet")
+        self.deploy_stop.hide()
+        notice_layout = horizontal(self.spinner, self.status_text, self.deploy_stop)
+        notice_layout.setContentsMargins(20, 3, 16, 3)
+        self.notice.setLayout(notice_layout)
+        layout.insertWidget(1, self.notice)
+        self.notice.hide()
         self.grip = QSizeGrip(self)
         footer_layout.addWidget(self.grip, 0, Qt.AlignRight | Qt.AlignBottom)
         footer.setLayout(footer_layout)
@@ -286,6 +293,7 @@ class Studio(QMainWindow):
             self.motion_page.refresh_versions()
         self.nav.button(index).setChecked(True)
         self.stack.setCurrentIndex(index)
+        self.deploy_stop.setVisible(index == 2 and self.busy)
         if index != 1:
             self.motion_page.pause()
         if index != 0:
@@ -308,6 +316,7 @@ class Studio(QMainWindow):
             self.grip.setVisible(not self.isMaximized())
 
     def status(self, message, error=False):
+        self.notice.setVisible(bool(message) and (error or self.busy))
         self.status_text.setObjectName("message" if error else "footer")
         self.status_text.setText(message)
         style = self.status_text.style()
@@ -364,7 +373,18 @@ class Studio(QMainWindow):
             models.addItem(model)
         models.setCurrentText(self.provider.model)
         layout.addWidget(models)
-        layout.addWidget(label("只有点击生成时，所需参考图和提示词才会发送到火山方舟。", "small", wrap=True))
+        layout.addWidget(label("独立视觉审核模型或接入点", "cardTitle"))
+        reviewer = combo("视觉审核模型")
+        reviewer.setEditable(True)
+        reviewer.addItems(["deepseek-flash", DEFAULT_REVIEW_MODEL])
+        reviewer.setCurrentText(self.provider.review_model)
+        layout.addWidget(reviewer)
+        review_key = QLineEdit(self.provider.review_key)
+        review_key.setEchoMode(QLineEdit.Password)
+        review_key.setPlaceholderText("DeepSeek API Key（使用方舟审核时无需填写）")
+        review_key.setAccessibleName("DeepSeek 审核密钥")
+        layout.addWidget(review_key)
+        layout.addWidget(label("生成时，参考图发送至火山方舟。所选审核服务会收到参考图和成品逐帧预览。审核未通过时最多自动重画两次。", "small", wrap=True))
         controls = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         controls.button(QDialogButtonBox.Save).setText("保存")
         controls.button(QDialogButtonBox.Cancel).setText("取消")
@@ -376,6 +396,10 @@ class Studio(QMainWindow):
         if result != QDialog.Accepted:
             return
         model, key = models.currentText().strip(), entry.text().strip()
+        review_model, review_token = reviewer.currentText().strip(), review_key.text().strip()
+        if not review_model or (review_model == "deepseek-flash" and not review_token):
+            self.status("请填写审核模型以及所需的审核密钥。", True)
+            return
         if not (model.startswith("doubao-seedream-") or model.startswith("ep-")):
             self.status("请选择 Seedream 模型，或输入以 ep- 开头的推理接入点 ID。", True)
             return
@@ -383,10 +407,13 @@ class Studio(QMainWindow):
             saved = encrypted_key(key) if sys.platform == "win32" and remember.isChecked() and key else ""
             self.library.set("api_key", saved)
             self.library.set("model", model)
+            saved_review = encrypted_key(review_token) if sys.platform == "win32" and remember.isChecked() and review_token else ""
+            self.library.set("review_key", saved_review)
+            self.library.set("review_model", review_model)
         except OSError:
             self.status("无法保存密钥设置，请检查本机的账户和文件权限。", True)
             return
-        self.provider = Provider(key, model)
+        self.provider = Provider(key, model, review_model, review_token)
         self.update_provider_label()
         self.status("生图设置已更新。")
 
@@ -447,9 +474,9 @@ class Studio(QMainWindow):
         self.status("已清除涂抹。")
 
     def check_provider(self):
-        if not self.provider.key:
+        if not self.provider.key or (self.provider.review_model == "deepseek-flash" and not self.provider.review_key):
             self.provider_dialog()
-        return bool(self.provider.key)
+        return bool(self.provider.key and (self.provider.review_model != "deepseek-flash" or self.provider.review_key))
 
     def submit_portrait(self):
         p = self.project
@@ -467,7 +494,7 @@ class Studio(QMainWindow):
 
         def task(progress, cancelled):
             progress("正在根据这套服装的照片生成全身立绘……")
-            return make_portrait(p, provider, note, previous, cancelled, outfit_id)
+            return make_portrait(p, provider, note, previous, cancelled, outfit_id, progress)
 
         def done(version):
             p.add_portrait_candidate(outfit_id, version)
@@ -514,8 +541,10 @@ class Studio(QMainWindow):
             return
         provider = self.provider
         self.prepare_queue(keys)
+        self.set_stage(1)
+        self.motion_page.tree.setCurrentItem(self.motion_page.items[keys[0]])
         self.start_job(lambda progress, cancelled: self.generate_clips(
-            p, provider, [outfit], keys, notes, set(), progress, cancelled),
+            p, provider, [outfit], keys, notes, set(), progress, cancelled, sync=True),
             lambda count: self.status(f"「{outfit.name}」已同步 {count} 个动作。"), self.portrait_page.sync)
 
     def prepare_queue(self, keys):
@@ -526,8 +555,27 @@ class Studio(QMainWindow):
             self.pending_pages.remove(1)
         self.motion_page.queue_motions(keys)
 
-    def generate_clips(self, project, provider, outfits, keys, notes, revise, progress, cancelled):
+    def generate_clips(self, project, provider, outfits, keys, notes, revise, progress, cancelled, *, sync=False):
         count = 0
+        if any("idle_sit" in MOTION_BY_KEY[k].dependencies for k in keys) and "idle_sit" not in revise:
+            for outfit in outfits:
+                frames = project.motion_paths("idle_sit", outfit.sprite)
+                if not frames:
+                    continue
+                info_path = frames[0].parent / "generation.json"
+                info = read_json(info_path)
+                if info.get("pose_standard") == "side-left":
+                    continue
+                verified = audit_sitting_anchor(project, outfit.sprite, frames, provider, progress, cancelled)
+                if verified:
+                    write_json(info_path, {**info, "pose_standard": "side-left", "review": verified})
+                else:
+                    saved_note = project.motion_notes().get("idle_sit", "")
+                    version = make_motion(project, outfit.sprite, MOTION_BY_KEY["idle_sit"], provider, saved_note, progress, cancelled)
+                    project.select_motion("idle_sit", version, outfit.sprite)
+                    self.variant_ready.emit("idle_sit", outfit.sprite)
+                    if sync:
+                        keys = project.motion_sync_plan(outfit.sprite, notes)
         for key in keys:
             self.motion_started.emit(key)
             revisions = {}
@@ -666,16 +714,33 @@ class Studio(QMainWindow):
     def cancel_job(self):
         if self.worker:
             self.worker.cancelled.set()
-            self.job_button.update_state(False)
+            self.refresh_busy()
             self.status("已请求停止，等待当前生图请求返回。已送出的请求可能计费。")
 
     def refresh_busy(self):
         self.spinner.setVisible(self.busy)
+        self.notice.setVisible(self.busy or self.status_text.objectName() == "message")
+        self.deploy_stop.setVisible(self.busy and self.stack.currentIndex() == 2)
+        stopping = bool(self.worker and self.worker.cancelled.is_set())
+        self.deploy_stop.setText("正在停止…" if stopping else "停止生成")
+        self.deploy_stop.setEnabled(not stopping)
         self.back.setEnabled(not self.busy)
         self.config_button.setEnabled(not self.busy)
         if 1 not in self.pending_pages:
             self.motion_page.refresh_catalog()
         self.wardrobe_page.refresh_controls()
+
+    def is_stop_button(self, control):
+        if not self.busy:
+            return False
+        if self.job_button is control:
+            return True
+        portrait, motion = self.portrait_page, self.motion_page
+        if control is portrait.submit:
+            return self.job_button is not portrait.sync
+        if control is motion.submit:
+            return self.job_button not in (motion.batch, motion.complete)
+        return control is self.wardrobe_page.submit_transform
 
     def activate_project(self, project):
         if not self.busy and self.pet.start(project):

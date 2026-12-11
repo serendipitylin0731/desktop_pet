@@ -1,4 +1,5 @@
 import tempfile
+import json
 import threading
 import unittest
 from io import BytesIO
@@ -12,6 +13,7 @@ from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_
 from portrait_pet.idle import idle_frames
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
 from portrait_pet.seedream import GenerationError, Provider, data_uri
+from portrait_pet.review import inspect_art
 from portrait_pet.store import Library, write_json
 from portrait_pet.workflow import Stopped, make_motion, make_portrait, make_transform
 
@@ -75,6 +77,9 @@ def pose_grid_fixture(side=2):
 
 class PipelineTest(unittest.TestCase):
     def setUp(self):
+        reviewer = patch("portrait_pet.workflow.inspect_art", return_value=[])
+        self.review = reviewer.start()
+        self.addCleanup(reviewer.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.home = Path(self.directory.name)
@@ -82,6 +87,42 @@ class PipelineTest(unittest.TestCase):
         self.project = self.library.create("合成测试")
         self.config = Provider("test-only-key", "doubao-seedream-5-5-261028")
         self.cancelled = threading.Event()
+
+    def test_visual_review_retries_with_feedback_and_never_publishes_a_rejection(self):
+        self.project.source.write_bytes(render_fixture())
+        self.review.side_effect = [["双鞋缺失，请画出鞋尖"], []]
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            version = make_portrait(self.project, self.config, "", None, self.cancelled)
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("双鞋缺失", api.call_args.args[1])
+        self.assertEqual(self.project.portrait_info(version)["review"]["attempts"], 2)
+        self.review.side_effect = None
+        self.review.return_value = ["坐姿不符"]
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            with self.assertRaisesRegex(GenerationError, "三次生成均未通过审核"):
+                make_portrait(self.project, self.config, "", None, self.cancelled)
+            self.assertEqual(api.call_count, 3)
+        self.review.side_effect = GenerationError("审核暂不可用")
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            with self.assertRaisesRegex(GenerationError, "审核暂不可用"):
+                make_portrait(self.project, self.config, "", None, self.cancelled)
+            self.assertEqual(api.call_count, 1)
+        self.assertEqual([p.name for p in self.project.portrait(version).parent.parent.iterdir()], [version])
+
+    def test_reviewer_routes_credentials_and_fails_closed_on_invalid_verdict(self):
+        im = Image.new("RGBA", (12, 12), "green")
+        provider = Provider("generation-key", "generator", "deepseek-flash", "review-key")
+        for verdict, valid in (({"passed": True, "issues": []}, True), ({"passed": False, "issues": []}, False)):
+            body = {"choices": [{"message": {"content": json.dumps(verdict)}}]}
+            with patch("portrait_pet.review.urllib.request.urlopen", return_value=BytesIO(json.dumps(body).encode())) as api:
+                if valid:
+                    self.assertEqual(inspect_art(provider, "test", [], [im]), [])
+                else:
+                    with self.assertRaises(GenerationError):
+                        inspect_art(provider, "test", [], [im])
+                request = api.call_args.args[0]
+                self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
+                self.assertEqual(request.get_header("Authorization"), "Bearer review-key")
 
     def test_selection_crops_and_prioritizes_target(self):
         source = Image.new("RGB", (1200, 600), "#365314")

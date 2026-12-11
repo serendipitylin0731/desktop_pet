@@ -31,6 +31,9 @@ class StudioTest(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
+        reviewer = patch("portrait_pet.workflow.inspect_art", return_value=[])
+        self.review = reviewer.start()
+        self.addCleanup(reviewer.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.base = Path(self.directory.name)
@@ -212,7 +215,7 @@ class StudioTest(unittest.TestCase):
                     self.assertTrue(ui.spinner.isVisible())
                     self.assertEqual(trigger.text(), "停止生成")
                     self.assertTrue(trigger.isEnabled())
-                    self.assertEqual([b for b in ui.findChildren(QPushButton) if b.text() == "停止生成"], [trigger])
+                    self.assertEqual([b for b in ui.findChildren(QPushButton) if b.isVisible() and b.text() == "停止生成"], [trigger])
                     first = ui.spinner.grab().toImage()
                     loop = QEventLoop()
                     ui.spinner.timer.timeout.connect(loop.quit)
@@ -220,7 +223,11 @@ class StudioTest(unittest.TestCase):
                     loop.exec()
                     self.assertNotEqual(first, ui.spinner.grab().toImage())
                     if outcome == "取消":
-                        trigger.click()
+                        ui.set_stage(1)
+                        self.assertEqual(ui.motion_page.submit.text(), "停止生成")
+                        ui.set_stage(2)
+                        self.assertTrue(ui.deploy_stop.isVisible())
+                        ui.deploy_stop.click()
                         self.assertTrue(ui.spinner.isVisible())
                         self.assertFalse(trigger.isEnabled())
                         self.assertEqual(trigger.text(), "正在停止…")
@@ -587,6 +594,8 @@ class StudioTest(unittest.TestCase):
         ui.set_stage(0)
         with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), RuntimeError("中断")]):
             panel.sync.click()
+            self.assertEqual(ui.stack.currentIndex(), 1)
+            self.assertEqual(motion.submit.text(), "停止生成")
             self.assertEqual(panel.sync.text(), "停止生成")
             self.assertFalse(panel.submit.isEnabled())
             self.wait_job()
@@ -601,6 +610,7 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(p.completed_motions(first))
         ui.set_stage(1)
         self.assertFalse(motion.complete.isVisible())
+        motion.tree.setCurrentItem(motion.items["jump"])
         self.assertEqual(old, {k: p.motion_paths(k)[0] for k in old})
         for oid, sprite in ((oid, new), (ORIGINAL_OUTFIT, p.approved)):
             ui.set_stage(0)

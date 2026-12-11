@@ -39,13 +39,13 @@ class GenerationButton(QPushButton):
         self.clicked.connect(self.toggle_job)
 
     def toggle_job(self):
-        if self.studio.job_button is self:
+        if self.studio.is_stop_button(self):
             self.studio.cancel_job()
         elif not self.studio.busy:
             self.action()
 
     def update_state(self, ready, caption=None, hint=None):
-        if self.studio.job_button is self:
+        if self.studio.is_stop_button(self):
             stopping = self.studio.worker.cancelled.is_set()
             self.setEnabled(not stopping)
             self.setText("正在停止…" if stopping else "停止生成")

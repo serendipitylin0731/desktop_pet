@@ -76,7 +76,7 @@ def constrain_pose(image, base, key, right_hand):
     return Image.composite(image, base, Image.fromarray(np.uint8(weight * 255)))
 
 
-def displacement(a, b):
+def displacement(a, b, posture_change=False):
     size = (a.width // 2, a.height // 2)
 
     def flow_image(im):
@@ -87,9 +87,25 @@ def displacement(a, b):
         return cv2.resize(edges.astype(np.uint8), size, interpolation=cv2.INTER_AREA)
 
     first, last = flow_image(a), flow_image(b)
+    initial = None
+    if posture_change:
+        # A seated shoe can move well outside the optical-flow search radius.
+        # Seed that search with the height and lateral silhouette at each body level.
+        y, x = np.indices(first.shape, dtype=np.float32)
+        def profile(image):
+            mask = np.asarray(image.getchannel("A").resize(size)) > 100
+            rows = np.where(mask.any(axis=1))[0]
+            left = mask[rows].argmax(axis=1)
+            right = size[0] - 1 - mask[rows, ::-1].argmax(axis=1)
+            return rows, (left + right) / 2
+        y0, center0 = profile(a)
+        y1, center1 = profile(b)
+        to_y = y1[0] + (y - y0[0]) * (y1[-1] - y1[0]) / max(1, y0[-1] - y0[0])
+        dx = np.interp(to_y[:, 0], y1, center1) - np.interp(y[:, 0], y0, center0)
+        initial = np.stack((np.broadcast_to(dx[:, None], x.shape), to_y - y), axis=-1).astype(np.float32)
     solver = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     solver.setFinestScale(0)
-    return cv2.resize(solver.calc(first, last, None), a.size) * 2
+    return cv2.resize(solver.calc(first, last, initial), a.size) * 2
 
 
 def tween(a, b, forward, backward, grid, t, *, changing_appearance=False):
@@ -204,9 +220,9 @@ def interpolate_poses(motion, poses, start, end, fixed_lower, cutoff, transition
         for index in range(first + 1, last):
             for source, target in ((a, b), (b, a)):
                 if (source, target) not in flows:
-                    flows[source, target] = displacement(poses[source], poses[target])
+                    flows[source, target] = displacement(poses[source], poses[target], transition)
             t = (index - first) / (last - first)
-            frame = tween(poses[a], poses[b], flows[a, b], flows[b, a], grid, t)
+            frame = tween(poses[a], poses[b], flows[a, b], flows[b, a], grid, t, changing_appearance=transition)
             if not transition:
                 # Preserve the exact floor, shoes and garment hem even during optical interpolation.
                 frame.paste(fixed_lower, (0, cutoff))

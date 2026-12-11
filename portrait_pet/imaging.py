@@ -121,6 +121,13 @@ def subject(image, *, tile=False, ribbon=False):
         raise GenerationError("没有识别到完整人物。请在提示词中强调单人、纯色背景和全身入画。")
     keep = areas >= max(16, areas[largest] * 0.012)
     keep[0] = False
+    if not ribbon:
+        # Ignore stray grid numbers outside the character, before measuring its scale.
+        margin = max(2, round(min(width, height) * .025))
+        silhouette = ndimage.binary_fill_holes(labels == largest)
+        vicinity = ndimage.maximum_filter(silhouette, size=2 * margin + 1)
+        nearby = np.unique(labels[vicinity])
+        keep &= np.isin(np.arange(len(keep)), nearby)
     subject_mask = ndimage.binary_dilation(keep[labels], iterations=2)
     alpha[~subject_mask] = 0
     cleaned = image.copy()

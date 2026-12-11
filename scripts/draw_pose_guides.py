@@ -16,9 +16,9 @@ STAND = {
     "kl": (110, 192), "kr": (146, 192), "fl": (108, 222), "fr": (148, 222),
 }
 SIT = {
-    "head": (129, 111), "neck": (130, 144), "hip": (134, 213),
-    "el": (98, 179), "er": (161, 178), "hl": (111, 185), "hr": (142, 184),
-    "kl": (104, 183), "kr": (148, 184), "fl": (103, 223), "fr": (148, 223),
+    "head": (129, 111), "neck": (130, 144), "hip": (148, 213),
+    "el": (100, 177), "er": (146, 175), "hl": (101, 180), "hr": (115, 181),
+    "kl": (97, 178), "kr": (113, 182), "fl": (76, 221), "fr": (94, 225),
 }
 SQUAT = {**STAND, "head": (128, 91), "neck": (128, 124), "hip": (128, 189),
          "el": (87, 158), "er": (168, 158), "hl": (91, 196), "hr": (163, 196),
@@ -190,6 +190,10 @@ def main():
                         marker.line((x+offset, y, x+offset+tilt, y-length), fill="#ab6035", width=2)
                     marker.line((x-3, y, x-9, y-5), fill="#ab6035", width=3)
                 mirrored = ImageOps.mirror(frame)
+                if motion.key == "sit_wave":
+                    # Mirror the raised arm, keeping knees and feet on the reference side.
+                    lower = int(pose["neck"][1] + 28)
+                    mirrored.paste(frame.crop((0, lower, CELL, CELL)), (0, lower))
                 right_hand.paste(mirrored, origin, mirrored)
             geometry[motion.key].append(frame.getbbox())
             atlas.paste(frame, origin, frame)

@@ -329,8 +329,14 @@ class Project:
                 info = self.assets_for(sprite, action) / version / "generation.json"
                 if not info.is_file():
                     raise ValueError("该动作尚未生成完成。")
-                versions[sprite] = {**versions.get(sprite, {}), action: version}
-                notes[action] = read_json(info).get("note", "")
+                active = versions.get(sprite, {})
+                generation = read_json(info)
+                if action == "idle_sit" and active.get(action) not in (None, version) and generation.get("pose_standard") == "side-left":
+                    notes.update({k: v for k, v in self.motion_notes().items() if k not in notes})
+                    active = {k: v for k, v in active.items() if k not in MOTION_BY_KEY or
+                              "idle_sit" not in MOTION_BY_KEY[k].dependencies}
+                versions[sprite] = {**active, action: version}
+                notes[action] = generation.get("note", "")
             changes = {"motion_versions": versions, "motion_notes": notes}
             write_json(self.meta, {**self.data, **changes})
             self.data.update(changes)

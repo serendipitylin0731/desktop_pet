@@ -10,6 +10,7 @@ from pathlib import Path
 
 ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/images/generations"
 DEFAULT_MODEL = "doubao-seedream-5-5-261028"
+DEFAULT_REVIEW_MODEL = "doubao-seed-2-0-lite-260428"
 DEFAULT_MODELS = (
     (DEFAULT_MODEL, "Seedream 5.5"),
     ("doubao-seedream-4-5-251128", "Seedream 4.5"),
@@ -27,6 +28,8 @@ class GenerationError(RuntimeError):
 class Provider:
     key: str
     model: str
+    review_model: str = DEFAULT_REVIEW_MODEL
+    review_key: str = ""
 
 
 def environment_config():
@@ -38,11 +41,13 @@ def environment_config():
                 match = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.*?)\s*", line)
                 if match:
                     config[match[1]] = match[2].strip("\"'")
-    for name in ("ARK_API_KEY", "DOUBAO_API", "DOUBAO_MODEL"):
+    for name in ("ARK_API_KEY", "DOUBAO_API", "DOUBAO_MODEL", "DOUBAO_REVIEW_MODEL", "DEEPSEEK_API_KEY", "DEEPSEE_API"):
         if value := os.environ.get(name):
             config[name] = value
+    deepseek = config.get("DEEPSEEK_API_KEY") or config.get("DEEPSEE_API", "")
     return Provider(config.get("ARK_API_KEY") or config.get("DOUBAO_API", ""),
-                    config.get("DOUBAO_MODEL", DEFAULT_MODEL))
+                    config.get("DOUBAO_MODEL", DEFAULT_MODEL),
+                    config.get("DOUBAO_REVIEW_MODEL", "deepseek-flash" if deepseek else DEFAULT_REVIEW_MODEL), deepseek)
 
 
 def data_uri(content, mime):
