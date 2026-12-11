@@ -180,6 +180,7 @@ class Project:
                 outfits[outfit_id] = {**entry, "portraits": [*entry.get("portraits", []), version],
                                       "active_version": self.outfit(outfit_id).sprite}
                 changes = {"outfits": outfits}
+            changes["portrait_previews"] = {**self.data.get("portrait_previews", {}), outfit_id: version}
             write_json(self.meta, {**self.data, **changes})
             self.data.update(changes)
 
@@ -193,6 +194,7 @@ class Project:
                 outfits = dict(self.data["outfits"])
                 outfits[outfit_id] = {**outfits[outfit_id], "active_version": version}
                 changes = {"outfits": outfits}
+            changes["portrait_previews"] = {**self.data.get("portrait_previews", {}), outfit_id: version}
             write_json(self.meta, {**self.data, **changes})
             self.data.update(changes)
 
@@ -205,6 +207,15 @@ class Project:
 
     def motion_sync_plan(self, sprite, notes):
         return generation_order(notes, self.completed_motions(sprite), MOTION_BY_KEY, batch=True)
+
+    def motion_sync_status(self, outfit_id, sprite, notes):
+        if not sprite:
+            return set(), set()
+        missing = set(self.motion_sync_plan(sprite, notes))
+        previous = self.data.get("motion_versions", {})
+        stale = {key for version in self.outfit_versions(outfit_id) if version != sprite
+                 for key in previous.get(version, {}) if key in missing}
+        return missing, stale
 
     def motion_notes(self):
         # Recover the shared repertoire and its instructions from older per-outfit libraries.

@@ -15,6 +15,7 @@ class ConsolePortrait:
     overlay: QImage
     versions: list[str]
     approved: str | None
+    selected: str | None
     preview: QImage
     note: str
 
@@ -23,10 +24,15 @@ def load_console_portrait(project, outfit_id=ORIGINAL_OUTFIT):
     source, selection = project.photo_paths(outfit_id)
     versions = project.outfit_versions(outfit_id)
     approved = project.outfit(outfit_id).sprite
-    selected = approved if approved in versions else next(iter(versions), None)
+    selected = project.data.get("portrait_previews", {}).get(outfit_id)
+    if selected not in versions:
+        latest = next(iter(versions), None)
+        # Earlier releases recorded the source of a refinement, but not its preview selection.
+        refined = latest and approved and latest != approved and project.portrait_info(latest).get("base") == approved
+        selected = latest if refined else approved or latest
     photo = QImage(str(source)) if source.is_file() else QImage()
     return ConsolePortrait(
-        photo, selection_overlay(selection, photo.size()), versions, approved,
+        photo, selection_overlay(selection, photo.size()), versions, approved, selected,
         QImage(str(project.portrait(selected))) if selected else QImage(),
         project.portrait_info(selected).get("note", "") if selected else "",
     )

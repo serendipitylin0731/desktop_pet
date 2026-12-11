@@ -22,6 +22,15 @@ def page(parent, title, help_text):
     return layout
 
 
+def sync_summary(missing, stale):
+    parts = []
+    if stale:
+        parts.append(f"{len(stale)} 个动作需重新同步")
+    if missing - stale:
+        parts.append(f"{len(missing - stale)} 个动作待同步")
+    return "，".join(parts)
+
+
 class PortraitPage(QWidget):
     def __init__(self, studio):
         super().__init__()
@@ -69,7 +78,8 @@ class PortraitPage(QWidget):
         self.approve = button("选用此立绘", studio.approve_portrait)
         self.zoom = button("放大", lambda: studio.zoom_image(self.preview.pixmap, "立绘预览"), "quiet")
         right_layout.addLayout(horizontal(self.versions, self.zoom, None, self.approve))
-        right_layout.addWidget(label("棋盘格表示画布的透明区域。", "small"))
+        self.sync_status = label("", "small", wrap=True)
+        right_layout.addWidget(self.sync_status)
         pair.addWidget(left, 1)
         pair.addWidget(right, 1)
         layout.addLayout(pair, 1)
@@ -102,7 +112,7 @@ class PortraitPage(QWidget):
         self.note.clear()
         self.source.set_pixmap(QPixmap.fromImage(portrait.photo))
         self.source.overlay = portrait.overlay
-        self.fill_versions(portrait.versions, portrait.approved, portrait.approved)
+        self.fill_versions(portrait.versions, portrait.approved, portrait.selected)
         self.preview.set_pixmap(QPixmap.fromImage(portrait.preview))
         self.note.setPlainText(portrait.note)
         self.set_version_badge(portrait.approved)
@@ -121,15 +131,18 @@ class PortraitPage(QWidget):
         approved = p.outfit(outfit_id).sprite
         self.set_controls(source.is_file(), mask.is_file(), approved)
         selected = self.versions.currentData()
-        count = 0
-        if not selected or selected != approved:
-            hint = "请先选用满意的立绘，再为它同步动作。"
-        else:
-            notes = p.motion_notes()
-            count = len(p.motion_sync_plan(approved, notes))
-            hint = ("只为当前立绘补齐缺少的动作，保留已完成的帧。" if count else
-                    ("当前立绘的动作已同步。" if notes else "可先到「动作」制作第一组动作。"))
-        self.sync.update_state(bool(count), f"同步动作（{count}）" if count else None, hint)
+        notes = p.motion_notes()
+        missing, stale = p.motion_sync_status(outfit_id, selected, notes)
+        summary = sync_summary(missing, stale)
+        if missing and selected != approved:
+            summary = f"选用此版本后，{summary}。"
+        if selected and notes and not missing:
+            summary = "此版本的动作已同步"
+        self.sync_status.setText(summary)
+        self.sync_status.setVisible(bool(summary))
+        caption = "重新同步动作" if stale else "同步动作"
+        self.sync.update_state(bool(missing) and selected == approved, f"{caption}（{len(missing)}）" if missing else None,
+                               summary or "为已选用的立绘补齐这只桌宠已有的动作。")
 
     def set_controls(self, exists, has_selection, approved):
         busy = self.studio.busy
@@ -238,7 +251,14 @@ class MotionPage(QWidget):
         self.drafts = {}
         self.key = None
         self.coverage = {}
+        self.missing = set()
+        self.stale = set()
+        self.candidate_missing = set()
+        self.candidate_stale = set()
         layout = page(self, "动作", "生成动作时会为每套已选用立绘的服装制作对应帧。预览显示衣柜中当前选中的服装。")
+        self.candidate_hint = label("", "small", wrap=True)
+        self.candidate_hint.hide()
+        layout.addWidget(self.candidate_hint)
         row = QHBoxLayout()
         row.setSpacing(12)
         sidebar, side_layout = card("动作预设")
@@ -430,19 +450,37 @@ class MotionPage(QWidget):
         sprite = self.sprite
         self.coverage = p.motion_coverage()
         self.generated = set.intersection(*self.coverage.values()) if self.coverage else set()
+        outfit_id = self.studio.wardrobe_page.selected_id()
+        notes = p.motion_notes()
+        self.missing, self.stale = p.motion_sync_status(outfit_id, sprite, notes)
+        candidate = self.studio.portrait_page.versions.currentData()
+        self.candidate_missing, self.candidate_stale = p.motion_sync_status(outfit_id, candidate if candidate != sprite else None, notes)
+        summary = sync_summary(self.candidate_missing, self.candidate_stale)
+        self.candidate_hint.setText(f"选用衣柜中预览的候选立绘后，{summary}。动作预览使用已选用的立绘。" if summary else "")
+        self.candidate_hint.setVisible(bool(summary))
         with QSignalBlocker(self.tree):
             for key in self.items:
                 self.update_row(key, sprite)
         self.note.setEnabled(bool(self.coverage) and not busy)
         self.actions.setEnabled(self.actions.count() > 0 and not busy)
-        missing = set(p.motion_notes()) - self.generated
+        missing = set(notes) - self.generated
         self.complete.setVisible(bool(self.coverage and missing) or self.studio.job_button is self.complete)
         self.complete.update_state(bool(missing), f"补齐已有动作（{len(missing)} 项）")
         self.update_batch()
+        self.update_badge()
 
     def update_row(self, key, sprite):
         done = key in self.generated
         item = self.items[key]
+        motion = MOTION_BY_KEY[key]
+        caption = f"{motion.label}  ·  {motion.count}"
+        if key in self.stale:
+            caption += " · 需重新同步"
+        elif key in self.missing:
+            caption += " · 待同步"
+        elif key in self.candidate_missing:
+            caption += " · 候选需重新同步" if key in self.candidate_stale else " · 候选待同步"
+        item.setText(0, caption)
         if key != self.running:
             item.setIcon(0, self.generated_icon if done else QIcon())
         if not done and item.data(0, Qt.CheckStateRole) is None:
@@ -520,15 +558,11 @@ class MotionPage(QWidget):
             if self.running == key:
                 self.stop_spinner()
         self.queued.discard(key)
-        self.coverage = self.studio.project.motion_coverage()
-        if self.coverage and all(key in clips for clips in self.coverage.values()):
-            self.generated.add(key)
+        self.studio.portrait_page.refresh_controls()
         if key == self.key:
             self.refresh_versions()
-            return
-        with QSignalBlocker(self.tree):
-            self.update_row(key, self.sprite)
-        self.update_batch()
+        else:
+            self.refresh_catalog()
 
     def choose_action(self, current, *_):
         if current is None or not current.data(0, Qt.UserRole):
@@ -592,6 +626,10 @@ class MotionPage(QWidget):
             status = "等待生成"
         elif self.player.frames:
             status = f"{len(self.player.frames)} 帧"
+        elif self.key in self.stale:
+            status = "需重新同步"
+        elif self.key in self.missing:
+            status = "待同步"
         else:
             status = "未生成" if self.sprite else "先选用立绘"
         outfit_name = self.studio.wardrobe_page.outfits.currentText()
