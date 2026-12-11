@@ -76,25 +76,22 @@ WSL 启动器会调用 Windows Python 加载当前工作区的代码。窗口使
 首次配置时，需要 Windows 已安装 64 位 Python 3.10–3.13，并启用 WSL 的 Windows 程序互操作。以下以 Python 3.10 为例。在 WSL 的仓库根目录执行一次，可将 `-3.10` 换为已安装的支持版本。
 
 ```bash
-dev="${PWD}.local"
-mkdir -p "$dev"
-py.exe -3.10 -m venv "$(wslpath -w "$dev/venv-win")"
-"$dev/venv-win/Scripts/python.exe" -m pip install --no-cache-dir -r "$(wslpath -w "$PWD/requirements.txt")"
+py.exe -3.10 -m venv "$(wslpath -w "$PWD/.venv-win")"
+.venv-win/Scripts/python.exe -m pip install --no-cache-dir -r "$(wslpath -w "$PWD/requirements.txt")"
 ```
 
 直接从 Windows 运行源码需要 64 位 Windows 和 Python 3.10–3.13。构建安装包另需 Inno Setup 7。安装包用户无需另装 Python。
 
 ```powershell
-$dev = (Get-Item .).FullName + ".local"
-$python = Join-Path $dev "venv-win\Scripts\python.exe"
-python -m venv "$dev\venv-win"
+python -m venv .venv-win
+$python = ".\.venv-win\Scripts\python.exe"
 & $python -m pip install --no-cache-dir -r requirements-build.txt
 & $python main.py
 powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -Python $python
 ```
 
-以名为 `desktop_pet` 的检出目录为例，开发环境和安装包默认保存在同级的 `desktop_pet.local/`。临时测试截图和日志放在该目录的 `qa/`，README 使用的正式配图放在 `docs/previews/`。
+项目内的 `.venv/`（Linux）、`.venv-win`（Windows）和 `dist/`（安装包）均由 Git 忽略。README 配图保存在 `docs/previews/`。
 
-单独跑测试可使用 `& $python -B -m unittest discover -s tests -v`。构建脚本先执行测试，再将安装包写入 `../desktop_pet.local/releases/`，并清理本次打包的临时目录。可用 `-WorkspaceDir` 指定其他仓库外目录，用 `-InnoCompiler` 指定 `ISCC.exe`。源码运行支持 `.env` 或环境变量中的 `ARK_API_KEY`、`DOUBAO_API` 和 `DOUBAO_MODEL`。安装包可在工作台配置密钥，或通过环境变量提供。`.env` 和 `images/` 均不参与构建。
+单独跑测试可使用 `& $python -B -m unittest discover -s tests -v`。构建脚本先执行测试，安装包默认写入 `dist/`，中间文件在系统临时目录中生成并在结束后清理。可用 `-WorkspaceDir` 指定其他仓库外目录，用 `-InnoCompiler` 指定 `ISCC.exe`。源码运行支持 `.env` 或环境变量中的 `ARK_API_KEY`、`DOUBAO_API` 和 `DOUBAO_MODEL`。安装包可在工作台配置密钥，或通过环境变量提供。`.env` 和 `images/` 均不参与构建。
 
 测试和预览使用独立合成角色。自动化测试覆盖人物选择、透明边缘、帧数、版本切换、生成取消、换装首尾衔接、首页部署、旧桌宠兼容和桌面控制。[火山方舟图片生成 API](https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh)

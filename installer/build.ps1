@@ -6,8 +6,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path $PSScriptRoot -Parent
-if (!$WorkspaceDir) { $WorkspaceDir = "$ProjectRoot.local" }
-$WorkspaceDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkspaceDir)
+if ($WorkspaceDir) {
+    $WorkspaceDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkspaceDir)
+    $releases = Join-Path $WorkspaceDir "releases"
+} else {
+    $WorkspaceDir = [IO.Path]::GetTempPath()
+    $releases = Join-Path $ProjectRoot "dist"
+}
 if ($WorkspaceDir.TrimEnd('\') -eq $ProjectRoot -or
     $WorkspaceDir.StartsWith("$ProjectRoot\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "Choose a build workspace outside the source checkout."
@@ -26,7 +31,6 @@ if (!$InnoCompiler -or !(Test-Path $InnoCompiler)) {
 
 $run = Join-Path $WorkspaceDir ("build-" + [guid]::NewGuid())
 $bundle = Join-Path $run "bundle"
-$releases = Join-Path $WorkspaceDir "releases"
 $previousTemp, $previousTmp = $env:TEMP, $env:TMP
 $previousCache, $previousBytecode = $env:PYINSTALLER_CONFIG_DIR, $env:PYTHONDONTWRITEBYTECODE
 Push-Location -LiteralPath $ProjectRoot

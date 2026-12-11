@@ -1,9 +1,8 @@
 ﻿#define Product "宠映工坊"
 #define Version "1.1.1"
 #define Exe "YingPetStudio.exe"
-#define ExternalRoot ExtractFileDir(RemoveBackslashUnlessRoot(SourcePath)) + ".local"
 #ifndef BundleDir
-  #define BundleDir ExternalRoot + "\bundle\YingPetStudio"
+  #define BundleDir "..\dist\YingPetStudio"
 #endif
 
 [Setup]
@@ -18,7 +17,7 @@ PrivilegesRequired=lowest
 MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir={#ExternalRoot}\releases
+OutputDir=..\dist
 OutputBaseFilename=YingPetStudio-Setup-{#Version}-x64
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#Exe}
