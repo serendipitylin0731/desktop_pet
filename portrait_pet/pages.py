@@ -1,9 +1,9 @@
 from functools import partial
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, Slot
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Slot
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .catalog import ASSETS, INTERVAL_LIMITS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE, SCALE_RANGE, generation_order, percent_value
 from .player import FramePlayer
@@ -151,6 +151,25 @@ class PortraitPage(QWidget):
         self.portrait_badge.setText("已选用" if version and version == approved else ("候选版本" if version else "待生成"))
 
 
+class MotionCheckDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        # Keep the row available for inspecting the motion while its checkbox is locked.
+        if option.features & QStyleOptionViewItem.HasCheckIndicator and not index.flags() & Qt.ItemIsUserCheckable:
+            option.state &= ~QStyle.State_Enabled
+
+    def editorEvent(self, event, model, option, index):
+        if (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick)
+                and event.button() == Qt.LeftButton and not index.flags() & Qt.ItemIsUserCheckable
+                and index.data(Qt.CheckStateRole) is not None):
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            indicator = opt.widget.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, opt, opt.widget)
+            if indicator.contains(event.position().toPoint()):
+                return True
+        return super().editorEvent(event, model, option, index)
+
+
 class MotionPage(QWidget):
     def __init__(self, studio):
         super().__init__()
@@ -186,6 +205,7 @@ class MotionPage(QWidget):
         self.tree.setHeaderLabels(["批量制作", "桌面播放"])
         self.tree.setIndentation(10)
         self.tree.setColumnCount(2)
+        self.tree.setItemDelegateForColumn(0, MotionCheckDelegate(self.tree))
         self.tree.setIconSize(QSize(20, 20))
         header = self.tree.header()
         header.setStretchLastSection(False)
@@ -213,7 +233,7 @@ class MotionPage(QWidget):
                 select.setToolTip("勾选本组待制作动作，并补选所需的待机")
                 self.tree.setItemWidget(group, 1, select)
                 self.group_buttons[motion.group] = select
-            item = QTreeWidgetItem(groups[motion.group])
+            item = QTreeWidgetItem(groups[motion.group], [f"{motion.label}  ·  {motion.count}"])
             item.setData(0, Qt.UserRole, motion.key)
             item.setCheckState(0, Qt.Unchecked)
             item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -309,26 +329,23 @@ class MotionPage(QWidget):
                 item = self.items[key]
                 flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
                 missing = [MOTION_BY_KEY[d].label for d in motion.dependencies if d not in available]
-                hint = "先勾选" + "、".join(missing) if missing else ""
+                hint = "请先勾选或完成" + "、".join(f"「{name}」" for name in missing) if missing else ""
                 if not sprite:
-                    hint = "先选用这套服装的立绘"
-                title = f"{motion.label}  ·  {motion.count}"
+                    hint = "请先选用这套服装的立绘"
                 if key in self.generated:
                     item.setData(0, Qt.CheckStateRole, None)
                     description = "已生成"
                 else:
                     if hint:
-                        title += "\n" + hint
                         item.setCheckState(0, Qt.Unchecked)
                     elif not busy:
                         flags |= Qt.ItemIsUserCheckable
                     if item.checkState(0) == Qt.Checked:
                         available.add(key)
                     description = hint or "未生成"
-                item.setText(0, title)
                 item.setFlags(flags)
                 item.setData(0, Qt.AccessibleDescriptionRole, description)
-                item.setToolTip(0, hint or ("已生成，可单独修改" if key in self.generated else motion.label))
+                item.setToolTip(0, hint or ("已生成，可单独修改" if key in self.generated else ""))
         keys = self.selected_keys()
         for group, select in self.group_buttons.items():
             pending = [m.key for m in MOTIONS if m.group == group and m.key not in self.generated]

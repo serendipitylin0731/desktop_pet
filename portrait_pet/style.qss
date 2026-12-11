@@ -40,7 +40,9 @@ QTreeWidget::item:selected { background:#f5e4d7; color:#6b3422; }
 QTreeWidget::item:hover { background:#f5eee6; }
 QTreeWidget#motionCatalog::indicator { width:18px; height:18px; }
 QTreeWidget#motionCatalog::indicator:unchecked { background:#fffaf3; border:1px solid #bdad9a; border-radius:5px; }
+QTreeWidget#motionCatalog::indicator:unchecked:disabled { background:#d6d4d1; border-color:#a9a7a4; }
 QTreeWidget#motionCatalog::indicator:checked { image:url("@ASSETS@/motion-queued.svg"); }
+QToolTip { background:#fff8ed; color:#49392c; border:1px solid #c6b49f; padding:4px 7px; }
 QListWidget::item:selected { color:#7c3924; background:#f1ded1; border-radius:7px; }
 QListWidget::item:hover:!selected { background:#f6f0e8; border-radius:7px; }
 QCheckBox { spacing:7px; }

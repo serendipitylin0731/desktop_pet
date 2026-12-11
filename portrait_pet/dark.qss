@@ -27,6 +27,7 @@ QTreeWidget, QListWidget { background:#302a25; }
 QTreeWidget::item:hover, QListWidget::item:hover:!selected { background:#42352c; }
 QTreeWidget::item:selected, QListWidget::item:selected, QListWidget#wardrobeList::item:selected { background:#5b3d2e; color:#ffe1c8; }
 QTreeWidget#motionCatalog::indicator:unchecked { background:#392e28; border-color:#b99174; }
+QTreeWidget#motionCatalog::indicator:unchecked:disabled { background:#575554; border-color:#787674; }
 QHeaderView::section { background:#3c322b; color:#dac7b4; }
 QPushButton#playback { color:#e5d2bf; }
 QPushButton#playback:checked { background:#344837; color:#d3ebcb; border-color:#658363; }
@@ -35,6 +36,7 @@ QPushButton#groupSelect { color:#efb38f; }
 QPushButton#groupSelect:hover { background:#50372c; }
 QPushButton#groupSelect:disabled { background:transparent; color:#b1a496; }
 QDialog, QToolTip { background:#302921; color:#efe7dd; }
+QToolTip { border-color:#7d6958; }
 QLabel#message { color:#f1ad88; }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background:#665649; }
 QPushButton#windowControl:hover { background:#41372f; }

@@ -7,10 +7,10 @@ from pathlib import Path
 from uuid import uuid4
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QColor, QIcon, QImage
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QColor, QHelpEvent, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip
 
 from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY
 from portrait_pet.console import load_console_portrait
@@ -304,12 +304,12 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.pet.tray.isVisible())
         self.assertIsNone(self.library.settings["active_project"])
 
-    def test_motion_group_selection_and_visible_prerequisites(self):
+    def test_motion_group_selection_and_prerequisite_tooltips(self):
         p = self.add_pet()
         self.ui.set_stage(1)
         page = self.ui.motion_page
         transition = page.items["stand2sit"]
-        self.assertIn("先选用这套服装的立绘", transition.text(0))
+        self.assertIn("先选用这套服装的立绘", transition.toolTip(0))
         self.assertFalse(any(b.isEnabled() for b in page.group_buttons.values()))
 
         sprite = uuid4().hex
@@ -319,19 +319,49 @@ class StudioTest(unittest.TestCase):
         p.data.update(approved=sprite, portraits=[sprite])
         p.save()
         page.set_project()
-        self.assertIn("先勾选站立待机、坐姿待机", transition.text(0))
+        self.assertNotIn("\n", transition.text(0))
+        tree = page.tree
+        tree.scrollToItem(transition)
+        index = tree.indexFromItem(transition)
+        option = QStyleOptionViewItem()
+        tree.initViewItemOption(option)
+        option.rect = tree.visualRect(index)
+        tree.itemDelegateForColumn(0).initStyleOption(option, index)
+        self.assertFalse(option.state & QStyle.State_Enabled)
+        indicator = tree.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, option, tree).center()
+        self.assertEqual(tree.itemAt(indicator), transition)
+        self.addCleanup(QToolTip.hideText)
+        hover = QHelpEvent(QEvent.ToolTip, indicator, tree.viewport().mapToGlobal(indicator))
+        QApplication.sendEvent(tree.viewport(), hover)
+        for _ in range(40):
+            if QToolTip.isVisible():
+                break
+            QTest.qWait(25)
+        self.assertTrue(QToolTip.isVisible())
+        self.assertEqual(QToolTip.text(), "请先勾选或完成「站立待机」、「坐姿待机」")
+        previous = tree.currentItem()
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, indicator)
+        self.assertIs(tree.currentItem(), previous)
+        self.assertEqual(page.selected_keys(), [])
+        tree.setCurrentItem(transition)
+        QTest.keyClick(tree, Qt.Key_Space)
+        self.assertEqual(page.selected_keys(), [])
         page.items["idle_stand"].setCheckState(0, Qt.Checked)
-        self.assertEqual(transition.text(0).splitlines()[1], "先勾选坐姿待机")
-        self.assertNotIn("先勾选", page.items["wave"].text(0))
+        QApplication.sendEvent(tree.viewport(), hover)
+        self.assertEqual(QToolTip.text(), "请先勾选或完成「坐姿待机」")
+        self.assertEqual(page.items["wave"].toolTip(0), "")
         page.items["wave"].setCheckState(0, Qt.Checked)
         page.group_buttons["坐姿动作"].click()
         sitting = {key for key, m in MOTION_BY_KEY.items() if m.group == "坐姿动作"}
         self.assertEqual(set(page.selected_keys()), sitting | {"wave", "idle_stand", "idle_sit"})
-        self.assertNotIn("\n", transition.text(0))
+        self.assertEqual(transition.toolTip(0), "")
+        self.assertTrue(transition.flags() & Qt.ItemIsUserCheckable)
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, indicator)
+        self.assertIn("stand2sit", page.selected_keys())
         self.assertEqual(page.group_buttons["坐姿动作"].text(), "已全选")
         page.items["idle_sit"].setCheckState(0, Qt.Unchecked)
         self.assertEqual(set(page.selected_keys()), {"wave", "idle_stand"})
-        self.assertIn("先勾选坐姿待机", page.items["sit_wave"].text(0))
+        self.assertEqual(page.items["sit_wave"].toolTip(0), "请先勾选或完成「坐姿待机」")
         self.assertTrue(page.group_buttons["坐姿动作"].isEnabled())
 
         # An existing animation stays available for individual editing after a group selection.
