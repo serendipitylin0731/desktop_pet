@@ -48,11 +48,11 @@ class WardrobePage(QWidget):
         body.addWidget(self.player, 1)
         layout.addWidget(render, 1)
         prompt, prompt_layout = card("变装提示词")
-        self.transform_note = textarea("可选，例如让绸带从鞋面慢慢扫向肩膀，扫过一处才换一处衣料，脸和双脚保持稳定。")
+        self.transform_note = textarea("可选，例如使用淡蓝色缎带，布边细一些。脸部、发型和服装都会过渡到目标立绘。")
         self.transform_note.setAccessibleName("本次变装提示词")
         prompt_layout.addWidget(self.transform_note)
         self.submit_transform = button("生成变装帧", self.generate_transform, "primary")
-        prompt_layout.addLayout(horizontal(label(f"{TRANSFORM_COUNT} 帧 · {TRANSFORM_FRAME_MS} 毫秒 / 帧", "small"),
+        prompt_layout.addLayout(horizontal(label(f"生成 {TRANSFORM_COUNT} 帧 · {TRANSFORM_FRAME_MS} 毫秒 / 帧", "small"),
                                            None, self.submit_transform))
         layout.addWidget(prompt)
         return panel
@@ -131,7 +131,8 @@ class WardrobePage(QWidget):
         direct = project.transform_paths(source, target)
         paths = direct or project.transform_paths(source, target, allow_reverse=True)
         self.player.set_frames(paths)
-        self.transform_status.setText("已生成" if direct else ("已有逆向帧" if paths else "待生成"))
+        direction = "已生成" if direct else "逆向播放"
+        self.transform_status.setText(f"{direction} · {len(paths)} 帧" if paths else "待生成")
         if self.transform_draft_key:
             self.drafts[self.transform_draft_key] = self.transform_note.toPlainText()
         self.transform_draft_key = ("transform", source, target)

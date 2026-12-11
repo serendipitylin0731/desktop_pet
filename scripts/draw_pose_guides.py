@@ -147,20 +147,6 @@ def figure(pose, expression, head_radius=35):
     return out
 
 
-def transform_guide():
-    atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
-    for index in range(16):
-        figure_layer = figure(STAND, "neutral", head_radius=31)
-        draw = ImageDraw.Draw(figure_layer)
-        if index >= 8:
-            draw.rounded_rectangle((111, 108, 145, 155), 6, fill="#7f99a6")
-        if 2 <= index <= 13:
-            y = 221 - (index - 2) * 10
-            draw.arc((80, y - 11, 176, y + 11), 0, 345, "#f4d3a0", 7)
-        atlas.paste(figure_layer, (index % 4 * CELL, index // 4 * CELL), figure_layer)
-    atlas.save(ASSETS / "poses" / "wardrobe.jpg", quality=89, subsampling=0, optimize=True)
-
-
 def main():
     assets = ASSETS / "poses"
     assets.mkdir(exist_ok=True)
@@ -168,7 +154,6 @@ def main():
     portrait_guide = Image.new("RGB", mannequin.size, "#f5f0e9")
     portrait_guide.paste(mannequin, mask=mannequin.getchannel("A"))
     portrait_guide.resize((448, 448), Image.Resampling.LANCZOS).save(ASSETS / "proportion.png", optimize=True)
-    transform_guide()
     geometry = {}
     for motion in MOTIONS:
         geometry[motion.key] = []

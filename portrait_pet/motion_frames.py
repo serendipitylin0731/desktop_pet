@@ -92,7 +92,7 @@ def displacement(a, b):
     return cv2.resize(solver.calc(first, last, None), a.size) * 2
 
 
-def tween(a, b, forward, backward, grid, t):
+def tween(a, b, forward, backward, grid, t, *, changing_appearance=False):
     warped = []
     for image, flow, fraction in ((a, forward, t), (b, backward, 1 - t)):
         # Invert the source-to-target field at the desired intermediate time.
@@ -104,7 +104,10 @@ def tween(a, b, forward, backward, grid, t):
     # Matched texture can blend smoothly. Unmatched ink must retain a single contour.
     error = np.max(cv2.absdiff(*warped), axis=2).astype(np.float32)
     uncertainty = np.clip((cv2.GaussianBlur(error, (7, 7), 0) - 18) / 70, 0, 1)
-    weight = (t + uncertainty * (float(t >= .5) - t))[:, :, None]
+    # A feature that actually changes between portraits (e.g. disappearing glasses)
+    # needs a continuous handoff even when the two drawings have different colors.
+    unmatched = t*t*(3 - 2*t) if changing_appearance else float(t >= .5)
+    weight = (t + uncertainty * (unmatched - t))[:, :, None]
     pixels = np.uint8(warped[0] * (1 - weight) + warped[1] * weight + .5)
     result = Image.frombytes("RGBa", a.size, pixels.tobytes()).convert("RGBA")
     # Sharpen the moving silhouette when one key exposes background behind a moving limb.

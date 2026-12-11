@@ -10,6 +10,7 @@ from PIL import Image
 from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
+from .outfit_frames import OutfitSweep, ribbon_guide
 from .prompts import motion_prompt, portrait_prompt, transform_prompt
 from .seedream import GenerationError, data_uri, generate
 from .store import ORIGINAL_OUTFIT, write_json
@@ -124,23 +125,30 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
 def make_transform(project, source, target, provider, note, progress, cancelled):
     root = project.transform_dir(source, target)
     before, after = project.portrait(source), project.portrait(target)
-    guide = ASSETS / "poses" / "wardrobe.jpg"
+    if cancelled.is_set():
+        raise Stopped("已取消生成变装过程。")
+    with Image.open(before) as first, Image.open(after) as last:
+        sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"))
     images = [data_uri(p.read_bytes(), "png") for p in (before, after)]
-    images.append(data_uri(guide.read_bytes(), "jpeg"))
-    progress("正在生成换装过程的 16 帧精灵表……")
+    images.append(jpeg_uri(ribbon_guide()))
+    progress("正在按两套形象的画风生成 9 张绸带原画……")
     raw = generate(provider, transform_prompt(note), images, "2048x2048")
     if cancelled.is_set():
         raise Stopped("已取消生成变装过程。")
-    progress("正在处理透明边缘并对齐变装首尾帧……")
-    frames = atlas_tiles(raw)
+    progress(f"正在保留服装细节并补齐 {TRANSFORM_COUNT} 帧变装过程……")
+    tiles = atlas_tiles(raw, (3, 3), ribbon=True)
     version = uuid4().hex
     work = root / f".{version}.building"
     work.mkdir(parents=True)
     try:
-        copyfile(before, work / "f01.png")
-        for index, frame in enumerate(frames[1:-1], start=2):
-            save_png(material(frame), work / f"f{index:02}.png")
-        copyfile(after, work / f"f{TRANSFORM_COUNT:02}.png")
+        for index, frame in enumerate(sweep.frames(tiles), 1):
+            if cancelled.is_set():
+                raise Stopped("已取消生成变装过程。")
+            path = work / f"f{index:02}.png"
+            if index in (1, TRANSFORM_COUNT):
+                copyfile(before if index == 1 else after, path)
+            else:
+                save_png(frame, path)
         if cancelled.is_set():
             raise Stopped("已取消生成变装过程。")
         write_json(work / "generation.json", {"note": note, "model": provider.model, "count": TRANSFORM_COUNT})

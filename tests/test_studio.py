@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QHelpEvent, QIcon, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip
 
-from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY
+from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY, TRANSFORM_COUNT
 from portrait_pet.console import load_console_portrait
 from portrait_pet.dialogs import StudioDialog, ask_name
 from portrait_pet.credentials import encrypted_key, load_key
@@ -21,7 +21,7 @@ from portrait_pet.seedream import Provider
 from portrait_pet.store import Library, ORIGINAL_OUTFIT, write_json
 from portrait_pet.studio import Studio
 from portrait_pet.workflow import Stopped
-from test_pipeline import pose_grid_fixture, idle_pair_fixture, render_fixture
+from test_pipeline import pose_grid_fixture, idle_pair_fixture, render_fixture, ribbon_fixture
 
 
 class StudioTest(unittest.TestCase):
@@ -653,11 +653,12 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(outfit.sprite)
         wardrobe.tabs.setCurrentIndex(1)
         wardrobe.transform_note.setPlainText("保留微笑")
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)):
+        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture()):
             wardrobe.submit_transform.click()
             self.wait_job()
         frames = wardrobe.player.frames
-        self.assertEqual(len(frames), 16)
+        self.assertEqual(len(frames), TRANSFORM_COUNT)
+        self.assertIn(f"{TRANSFORM_COUNT} 帧", wardrobe.transform_status.text())
         self.assertEqual(frames[0].read_bytes(), a.portrait(a.approved).read_bytes())
         self.assertEqual(frames[-1].read_bytes(), a.portrait(outfit.sprite).read_bytes())
         self.assertEqual(a.transform_paths(outfit.sprite, a.approved, allow_reverse=True), frames[::-1])

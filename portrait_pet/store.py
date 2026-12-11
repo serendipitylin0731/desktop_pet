@@ -323,9 +323,12 @@ class Project:
         folder = self.transform_dir(source, target)
         version = read_json(folder / "active.json").get("version")
         if valid_id(version):
-            paths = numbered_frames(folder / version, TRANSFORM_COUNT)
-            if paths:
-                return paths
+            version_dir = folder / version
+            count = read_json(version_dir / "generation.json").get("count", 16)
+            if type(count) is int and count in (16, TRANSFORM_COUNT):
+                paths = numbered_frames(version_dir, count)
+                if paths:
+                    return paths
         return list(reversed(self.transform_paths(target, source))) if allow_reverse else []
 
 

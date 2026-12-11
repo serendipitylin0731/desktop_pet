@@ -107,14 +107,17 @@ def matte(image):
     return Image.fromarray(rgba)
 
 
-def subject(image, *, tile=False):
+def subject(image, *, tile=False, ribbon=False):
     alpha = np.array(image.getchannel("A"))
     height, width = alpha.shape
     labels, _ = ndimage.label(alpha > 40)
     areas = np.bincount(labels.ravel())
     areas[0] = 0
     largest = int(areas.argmax())
-    if areas[largest] < width * height * (0.020 if tile else 0.035):
+    min_area = .003 if ribbon else (.020 if tile else .035)
+    if areas[largest] < width * height * min_area:
+        if ribbon:
+            raise GenerationError("绸带原画缺失或太细，请要求每格画一条清晰完整的绸带。")
         raise GenerationError("没有识别到完整人物。请在提示词中强调单人、纯色背景和全身入画。")
     keep = areas >= max(16, areas[largest] * 0.012)
     keep[0] = False
@@ -127,7 +130,10 @@ def subject(image, *, tile=False):
     if min(left, top, width - right, height - bottom) < clearance:
         message = "有角色贴边或跨格，请重生成，并要求每格角色之间留空。" if tile else "人物贴边或背景无法扣除，请重生成并要求四周留空。"
         raise GenerationError(message)
-    if bottom - top < height * 0.29 or right - left < width * 0.09:
+    if ribbon:
+        if right - left < width * .3 or right - left < (bottom - top) * 1.7:
+            raise GenerationError("需要横向舒展的独立绸带。请保留绸带全貌、去除背景和人物。")
+    elif bottom - top < height * 0.29 or right - left < width * 0.09:
         raise GenerationError("人物在画面中太小，请要求角色完整且清晰。")
     return cleaned.crop((left, top, right, bottom))
 
@@ -159,7 +165,7 @@ def grid_edges(occupancy, divisions):
     return edges + [length]
 
 
-def atlas_tiles(raw, grid=(4, 4)):
+def atlas_tiles(raw, grid=(4, 4), *, ribbon=False):
     img = decoded_image(raw)
     if min(img.size) < 768 or not 0.92 < img.width / img.height < 1.08:
         raise GenerationError("动作图尺寸异常，请重试生成正方形画布。")
@@ -173,7 +179,7 @@ def atlas_tiles(raw, grid=(4, 4)):
         for col in range(columns):
             tile = cleaned.crop((x[col], y[row], x[col + 1], y[row + 1]))
             try:
-                frames.append(subject(tile, tile=True))
+                frames.append(subject(tile, tile=True, ribbon=ribbon))
             except GenerationError as error:
                 raise GenerationError(f"第 {len(frames) + 1} 格不可用。{error}") from error
     return frames

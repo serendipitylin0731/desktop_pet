@@ -6,7 +6,9 @@ FRAME_MS = 90
 IDLE_FRAME_MS = 160
 IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
-TRANSFORM_COUNT = 16
+TRANSFORM_COUNT = 25
+# Nine intermediate drawings in a 3 × 3 sheet, between the two original portraits.
+TRANSFORM_KEYS = tuple(round(i * (TRANSFORM_COUNT - 1) / 10) for i in range(1, 10))
 BASE_SIZE = 240
 MEAN_INTERVALS = {"action": 29, "posture": 135, "outfit": 300}
 INTERVAL_LIMITS = (1, 86400)

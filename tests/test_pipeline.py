@@ -12,7 +12,7 @@ from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_
 from portrait_pet.idle import idle_frames
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
 from portrait_pet.seedream import GenerationError, Provider, data_uri
-from portrait_pet.store import Library
+from portrait_pet.store import Library, write_json
 from portrait_pet.workflow import Stopped, make_motion, make_portrait, make_transform
 
 
@@ -30,6 +30,18 @@ def render_fixture(grid=1, missing=None, background="#f92be3"):
     out = BytesIO()
     img.save(out, "PNG")
     return out.getvalue()
+
+
+def ribbon_fixture(missing=None):
+    atlas = Image.new("RGB", (810, 810), "#ff00ff")
+    draw = ImageDraw.Draw(atlas)
+    for i in range(9):
+        if i != missing:
+            x, y = i % 3 * 270 + 30, i // 3 * 270 + 135
+            draw.polygon([(x, y-7), (x+90, y+i), (x+206, y-4), (x+110, y+13)], fill="#ccaa75")
+    buf = BytesIO()
+    atlas.save(buf, "PNG")
+    return buf.getvalue()
 
 
 def idle_pair_fixture():
@@ -108,6 +120,7 @@ class PipelineTest(unittest.TestCase):
             first = make_portrait(self.project, self.config, "保留围巾", None, self.cancelled)
             next_version = make_portrait(self.project, self.config, "保留嘴角微笑", first, self.cancelled)
         self.assertIn("围巾", api.call_args_list[0].args[1])
+        self.assertIn("睁闭状态和遮挡", api.call_args.args[1])
         self.assertEqual(len(api.call_args.args[2]), 4)
         self.project.data.update(portraits=[first, next_version], approved=first)
         self.project.save()
@@ -152,8 +165,15 @@ class PipelineTest(unittest.TestCase):
                     self.assertEqual(frames[2].read_bytes(), frames[-3].read_bytes())
                 else:
                     self.assertGreater(len({path.read_bytes() for path in frames}), 3)
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture()) as api:
             make_transform(self.project, first, next_version, self.config, "保留微笑", lambda _: None, self.cancelled)
+        self.assertEqual(api.call_count, 1)
+        transformed = self.project.transform_paths(first, next_version)
+        self.assertEqual(len(transformed), TRANSFORM_COUNT)
+        base = np.asarray(Image.open(self.project.portrait(first)))
+        for path in transformed[1:9]:
+            with Image.open(path) as frame:
+                np.testing.assert_array_equal(np.asarray(frame)[:250], base[:250])
         prompt = api.call_args.args[1]
         self.assertIn(f"{1000 / TRANSFORM_FRAME_MS:.1f} 帧/秒", prompt)
         self.assertIn(f"{TRANSFORM_COUNT * TRANSFORM_FRAME_MS / 1000:.2f} 秒", prompt)
@@ -166,6 +186,58 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(reloaded.portraits(), [next_version, first])
         reloaded.data["approved"] = first
         self.assertEqual(len(reloaded.motion_paths("jump")), 16)
+
+    def test_legacy_transform_playback_and_incomplete_replacement(self):
+        a, b, version = "a"*32, "b"*32, "c"*32
+        root = self.project.transform_dir(a, b)
+        folder = root / version
+        folder.mkdir(parents=True)
+        write_json(root / "active.json", {"version": version})
+        frames = [folder / f"f{i:02}.png" for i in range(1, 17)]
+        for path in frames:
+            path.touch()
+        write_json(folder / "generation.json", {"count": 16})
+        self.assertEqual(self.project.transform_paths(a, b), frames)
+        self.assertEqual(self.project.transform_paths(b, a, allow_reverse=True), frames[::-1])
+        for v in (a, b):
+            out = self.project.portrait(v)
+            out.parent.mkdir(parents=True)
+            portrait_image(render_fixture()).save(out)
+        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture(missing=4)):
+            with self.assertRaises(GenerationError):
+                make_transform(self.project, a, b, self.config, "", lambda _: None, self.cancelled)
+        self.assertEqual(self.project.transform_paths(a, b), frames)
+        write_json(folder / "generation.json", {"count": TRANSFORM_COUNT})
+        self.assertEqual(self.project.transform_paths(a, b), [])
+
+    def test_transform_changes_head_shape_and_optional_features(self):
+        from portrait_pet.outfit_frames import OutfitSweep
+        before = Image.new("RGBA", (640, 640))
+        draw = ImageDraw.Draw(before)
+        draw.rectangle((240, 230, 400, 594), fill="#40815d")
+        draw.ellipse((232, 85, 408, 258), fill="#d59773")
+        for x in (280, 355):
+            draw.ellipse((x-16, 150, x+16, 178), outline="red", width=5)
+            draw.ellipse((x-3, 160, x+3, 167), fill="black")
+        after = Image.new("RGBA", before.size)
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((230, 225, 410, 594), fill="#444866")
+        draw.ellipse((209, 85, 431, 290), fill="#f8c392")
+        draw.arc((268, 165, 296, 195), 15, 165, fill="black", width=3)
+        draw.polygon([(315, 125), (395, 142), (344, 216)], fill="#453543")
+        tiles = atlas_tiles(ribbon_fixture(), (3, 3), ribbon=True)
+        frames = list(OutfitSweep(before, after).frames(tiles))
+        face = (200, 80, 440, 225)
+        origin, target = (im.crop(face).tobytes() for im in (before, after))
+        self.assertNotEqual(origin, target)
+        self.assertEqual(frames[6].crop(face).tobytes(), origin)
+        # Once the transition has crossed the head, the closed eyes and the absence
+        # of glasses come from the actual target drawing, including in reverse playback.
+        inner_face = (270, 145, 373, 200)
+        self.assertEqual(frames[-2].crop(inner_face).tobytes(), after.crop(inner_face).tobytes())
+        self.assertGreater(len({im.crop(inner_face).tobytes() for im in frames}), 3)
+        self.assertEqual(frames[0].tobytes(), before.tobytes())
+        self.assertEqual(frames[-1].tobytes(), after.tobytes())
 
     def check_idle_cycle(self, paths):
         frames = []
