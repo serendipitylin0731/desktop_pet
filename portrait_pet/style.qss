@@ -88,3 +88,6 @@ QHeaderView::section { background:#f0eadf; color:#625246; border:none; padding:4
 QPushButton#playback { min-height:16px; padding:2px 5px; font-size:12px; border-radius:6px; color:#625246; }
 QPushButton#playback:checked { background:#e4ebe0; color:#385b44; border-color:#c7d4bc; }
 QPushButton#playback:disabled { background:transparent; color:#92887d; border-color:transparent; }
+QPushButton#groupSelect { background:transparent; color:#88472e; border:none; padding:2px 5px; font-size:12px; }
+QPushButton#groupSelect:hover { background:#f3e4d8; }
+QPushButton#groupSelect:disabled { background:transparent; color:#786d62; }

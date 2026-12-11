@@ -31,6 +31,9 @@ QHeaderView::section { background:#3c322b; color:#dac7b4; }
 QPushButton#playback { color:#e5d2bf; }
 QPushButton#playback:checked { background:#344837; color:#d3ebcb; border-color:#658363; }
 QPushButton#playback:disabled { color:#ac9e90; background:transparent; border-color:transparent; }
+QPushButton#groupSelect { color:#efb38f; }
+QPushButton#groupSelect:hover { background:#50372c; }
+QPushButton#groupSelect:disabled { background:transparent; color:#b1a496; }
 QDialog, QToolTip { background:#302921; color:#efe7dd; }
 QLabel#message { color:#f1ad88; }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background:#665649; }

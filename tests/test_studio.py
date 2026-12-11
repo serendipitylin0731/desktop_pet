@@ -304,6 +304,52 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.pet.tray.isVisible())
         self.assertIsNone(self.library.settings["active_project"])
 
+    def test_motion_group_selection_and_visible_prerequisites(self):
+        p = self.add_pet()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        transition = page.items["stand2sit"]
+        self.assertIn("先选用这套服装的立绘", transition.text(0))
+        self.assertFalse(any(b.isEnabled() for b in page.group_buttons.values()))
+
+        sprite = uuid4().hex
+        portrait = p.portrait(sprite)
+        portrait.parent.mkdir(parents=True)
+        portrait.write_bytes(render_fixture())
+        p.data.update(approved=sprite, portraits=[sprite])
+        p.save()
+        page.set_project()
+        self.assertIn("先勾选站立待机、坐姿待机", transition.text(0))
+        page.items["idle_stand"].setCheckState(0, Qt.Checked)
+        self.assertEqual(transition.text(0).splitlines()[1], "先勾选坐姿待机")
+        self.assertNotIn("先勾选", page.items["wave"].text(0))
+        page.items["wave"].setCheckState(0, Qt.Checked)
+        page.group_buttons["坐姿动作"].click()
+        sitting = {key for key, m in MOTION_BY_KEY.items() if m.group == "坐姿动作"}
+        self.assertEqual(set(page.selected_keys()), sitting | {"wave", "idle_stand", "idle_sit"})
+        self.assertNotIn("\n", transition.text(0))
+        self.assertEqual(page.group_buttons["坐姿动作"].text(), "已全选")
+        page.items["idle_sit"].setCheckState(0, Qt.Unchecked)
+        self.assertEqual(set(page.selected_keys()), {"wave", "idle_stand"})
+        self.assertIn("先勾选坐姿待机", page.items["sit_wave"].text(0))
+        self.assertTrue(page.group_buttons["坐姿动作"].isEnabled())
+
+        # An existing animation stays available for individual editing after a group selection.
+        version = uuid4().hex
+        clip = p.assets_for(sprite, "wave") / version
+        clip.mkdir(parents=True)
+        for i in range(MOTION_BY_KEY["wave"].count):
+            shutil.copyfile(portrait, clip / f"f{i + 1:02}.png")
+        write_json(clip / "generation.json", {})
+        p.select_motion("wave", version)
+        page.motion_saved("wave")
+        page.group_buttons["待机与切换"].click()
+        page.group_buttons["站立动作"].click()
+        self.assertEqual(set(page.selected_keys()), set(MOTION_BY_KEY) - sitting - {"wave"})
+        self.assertIsNone(page.items["wave"].data(0, Qt.CheckStateRole))
+        self.assertTrue(page.play_buttons["wave"].isChecked())
+        self.assertFalse(self.ui.busy)
+
     def test_home_switch_and_wardrobe_playback(self):
         ui = self.ui
         self.assertIsNone(ui.project)
