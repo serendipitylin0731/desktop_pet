@@ -1,7 +1,7 @@
 from functools import partial
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Slot
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, Qt, QTimer, Slot
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy, QSlider, QSpinBox, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -9,7 +9,7 @@ from .catalog import ASSETS, INTERVAL_LIMITS, MOTIONS, MOTION_BY_KEY, OPACITY_RA
 from .player import FramePlayer
 from .store import read_json
 from .tray import pet_tray_icon
-from .widgets import Artboard, PercentSlider, button, card, combo, horizontal, label, textarea
+from .widgets import Artboard, PercentSlider, button, card, combo, draw_spinner, horizontal, label, textarea
 
 
 def page(parent, title, help_text):
@@ -154,6 +154,9 @@ class PortraitPage(QWidget):
 class MotionCheckDelegate(QStyledItemDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
+        if index.data(Qt.UserRole + 1):
+            option.features &= ~QStyleOptionViewItem.HasCheckIndicator
+            return
         # Keep the row available for inspecting the motion while its checkbox is locked.
         if option.features & QStyleOptionViewItem.HasCheckIndicator and not index.flags() & Qt.ItemIsUserCheckable:
             option.state &= ~QStyle.State_Enabled
@@ -219,6 +222,11 @@ class MotionPage(QWidget):
         self.play_buttons = {}
         self.group_buttons = {}
         self.generated = set()
+        self.queued = set()
+        self.running = None
+        self.spinner_angle = 0
+        self.spinner_timer = QTimer(self, interval=50)
+        self.spinner_timer.timeout.connect(self.spin_row)
         groups = {}
         for motion in MOTIONS:
             if motion.group not in groups:
@@ -259,7 +267,7 @@ class MotionPage(QWidget):
         self.actions.setMinimumWidth(138)
         self.actions.currentIndexChanged.connect(self.choose_version)
         self.player = FramePlayer("动作生成后，可播放或逐帧查看",
-                                  lambda pixmap: studio.zoom_image(pixmap, "动作帧预览"), selection=self.actions)
+                                  zoom_title="动作帧预览", selection=self.actions)
         preview_layout.addWidget(self.player, 1)
         row.addWidget(animation, 1)
         layout.addLayout(row, 1)
@@ -343,6 +351,10 @@ class MotionPage(QWidget):
                     if item.checkState(0) == Qt.Checked:
                         available.add(key)
                     description = hint or "未生成"
+                if key == self.running:
+                    description = "正在生成"
+                elif key in self.queued:
+                    description = "等待生成"
                 item.setFlags(flags)
                 item.setData(0, Qt.AccessibleDescriptionRole, description)
                 item.setToolTip(0, hint or ("已生成，可单独修改" if key in self.generated else ""))
@@ -380,7 +392,8 @@ class MotionPage(QWidget):
     def update_row(self, key, sprite):
         done = key in self.generated
         item = self.items[key]
-        item.setIcon(0, self.generated_icon if done else QIcon())
+        if key != self.running:
+            item.setIcon(0, self.generated_icon if done else QIcon())
         if not done and item.data(0, Qt.CheckStateRole) is None:
             item.setCheckState(0, Qt.Unchecked)
         play = self.play_buttons[key]
@@ -405,9 +418,54 @@ class MotionPage(QWidget):
         if pet.project is project and pet.sprite == sprite:
             pet.refresh_assets()
 
+    def queue_motions(self, keys):
+        self.queued = set(keys)
+        self.update_badge()
+
+    @Slot(str)
+    def motion_started(self, key):
+        self.running = key
+        with QSignalBlocker(self.tree):
+            self.items[key].setData(0, Qt.UserRole + 1, True)
+        self.spin_row()
+        self.spinner_timer.start()
+        self.update_batch()
+        self.update_badge()
+
+    def spin_row(self):
+        side = self.tree.iconSize().width()
+        ratio = self.devicePixelRatioF()
+        image = QPixmap(round(side * ratio), round(side * ratio))
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.transparent)
+        with QPainter(image) as painter:
+            draw_spinner(painter, QRect(0, 0, side, side), self.spinner_angle)
+        self.spinner_angle = (self.spinner_angle - 18) % 360
+        with QSignalBlocker(self.tree):
+            self.items[self.running].setIcon(0, QIcon(image))
+
+    def stop_spinner(self):
+        self.spinner_timer.stop()
+        if self.running:
+            self.items[self.running].setData(0, Qt.UserRole + 1, None)
+        self.running = None
+
+    def clear_queue(self):
+        self.queued.clear()
+        with QSignalBlocker(self.tree):
+            self.stop_spinner()
+        self.update_badge()
+
     @Slot(str)
     def motion_saved(self, key):
+        with QSignalBlocker(self.tree):
+            if self.running == key:
+                self.stop_spinner()
+        self.queued.discard(key)
         self.generated.add(key)
+        if key == self.key:
+            self.refresh_versions()
+            return
         with QSignalBlocker(self.tree):
             self.update_row(key, self.sprite)
         self.update_batch()
@@ -463,10 +521,22 @@ class MotionPage(QWidget):
 
     def load_frames(self, frames):
         motion = MOTION_BY_KEY[self.key]
-        badge = f"{motion.label} · {len(frames)} 帧" if frames else ("未生成" if self.sprite else "先选用立绘")
-        self.motion_badge.setText(badge)
         self.player.timer.setInterval(motion.frame_ms)
-        self.player.set_frames(frames)
+        self.player.set_frames(self.studio.project.playback_frames(self.key, self.sprite, frames))
+        self.update_badge()
+
+    def update_badge(self):
+        if not self.key:
+            return
+        if self.key == self.running:
+            status = "正在生成"
+        elif self.key in self.queued:
+            status = "等待生成"
+        elif self.player.frames:
+            status = f"{len(self.player.frames)} 帧"
+        else:
+            status = "未生成" if self.sprite else "先选用立绘"
+        self.motion_badge.setText(f"{MOTION_BY_KEY[self.key].label} · {status}")
 
     def pause(self):
         self.player.pause()

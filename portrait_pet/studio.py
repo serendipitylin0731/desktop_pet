@@ -28,6 +28,7 @@ STAGES = ("照片与立绘", "动作帧", "衣柜", "放到桌面")
 
 
 class Studio(QMainWindow):
+    motion_started = Signal(str)
     motion_saved = Signal(str)
 
     def __init__(self, library, pet):
@@ -115,7 +116,7 @@ class Studio(QMainWindow):
         divider.setFixedHeight(1)
         navigation.addWidget(divider)
         self.pet_name = label("", "consoleName", wrap=True)
-        navigation.addWidget(self.pet_name)
+        navigation.addLayout(horizontal(self.pet_name, None, button("改名", lambda: self.rename_pet(self.project), "quiet")))
         self.nav = QButtonGroup(self)
         for index, title in enumerate(STAGES):
             item = button(title, style="nav")
@@ -148,6 +149,7 @@ class Studio(QMainWindow):
             self.stack.addWidget(scroll)
         content.addWidget(self.stack, 1)
         shell.addWidget(main, 1)
+        self.motion_started.connect(self.motion_page.motion_started)
         self.motion_saved.connect(self.motion_page.motion_saved)
         self.views.addWidget(console)
         self.console = console
@@ -169,6 +171,46 @@ class Studio(QMainWindow):
         name, accepted = QInputDialog.getText(self, "添加桌宠", "桌宠名字")
         if accepted and (name := name.strip()):
             self.enter_project(self.library.create(name[:42]))
+
+    def rename_pet(self, project):
+        name, accepted = QInputDialog.getText(self, "桌宠改名", "桌宠名字（1–42 字）", text=project.name)
+        if not accepted:
+            return
+        try:
+            project.rename(name)
+        except (ValueError, OSError) as error:
+            self.status(str(error), True)
+            return
+        if self.pet.project is project:
+            self.pet.tray.setToolTip(f"{APP_NAME} · {project.name}")
+        if self.console and self.project is project:
+            self.pet_name.setText(project.name)
+            if self.views.currentWidget() is self.console:
+                self.chrome.set_location(project.name)
+        self.home.refresh()
+
+    def rename_outfit(self):
+        outfit = self.project.outfit(self.wardrobe_page.selected_id())
+        if not outfit:
+            return
+        name, accepted = QInputDialog.getText(self, "服装改名", "服装名称（1–32 字）", text=outfit.name)
+        if not accepted:
+            return
+        try:
+            self.project.rename(name, outfit_id=outfit.id)
+        except (ValueError, OSError) as error:
+            self.status(str(error), True)
+            return
+        name = self.project.outfit(outfit.id).name
+        wardrobe = self.wardrobe_page
+        wardrobe.list.currentItem().setText(name + ("" if outfit.sprite else "  ·  待生成"))
+        wardrobe.outfit_status.setText(name)
+        for field, value in ((wardrobe.source, outfit.sprite), (wardrobe.target, outfit.sprite),
+                             (self.motion_page.outfits, outfit.id)):
+            index = field.findData(value)
+            if index >= 0:
+                field.setItemText(index, name)
+        self.home.refresh()
 
     def enter_project(self, project):
         if self.busy or self.opening is not None:
@@ -431,12 +473,14 @@ class Studio(QMainWindow):
             for key in keys:
                 if cancelled.is_set():
                     break
+                self.motion_started.emit(key)
                 version = make_motion(p, portrait, MOTION_BY_KEY[key], provider, drafts[key], progress, cancelled)
                 p.select_motion(key, version, portrait)
                 self.motion_saved.emit(key)
                 completed += 1
             return completed
 
+        page.queue_motions(keys)
         self.start_job(task, lambda count: self.status(f"已生成 {count} 个动作。可播放预览，或选回之前的版本。"))
 
     def add_outfit(self):
@@ -543,7 +587,7 @@ class Studio(QMainWindow):
         if self.pet.project is self.project:
             self.pet.refresh_assets()
         if 1 not in self.pending_pages:
-            self.motion_page.refresh_versions()
+            self.motion_page.clear_queue()
         if self.stack.currentIndex() == 3:
             self.desktop_page.refresh()
         self.refresh_busy()

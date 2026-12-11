@@ -56,7 +56,7 @@ class HomePage(QWidget):
         pet = self.studio.pet
         projects = self.studio.library.projects()
         active = pet.project
-        values = [(p.id, p.name, p.approved, p.desktop_outfit().sprite) for p in projects]
+        values = [(p.id, p.name, p.approved, p.desktop_outfit()) for p in projects]
         signature = (self.columns, values, active.id if active else None, pet.sprite, self.studio.busy)
         if signature == self.signature:
             return
@@ -112,7 +112,8 @@ class HomePage(QWidget):
         words.setContentsMargins(0, 0, 0, 0)
         words.setSpacing(7)
         words.addLayout(horizontal(label("正在桌面", "ready"), None))
-        words.addWidget(label(project.name, "activePetName", wrap=True))
+        words.addLayout(horizontal(label(project.name, "activePetName", wrap=True),
+                                   button("改名", partial(self.studio.rename_pet, project), "quiet"), None))
         words.addWidget(label(project.desktop_outfit().name, "muted"))
         row.addLayout(words, 1)
         actions = QVBoxLayout()
@@ -134,7 +135,7 @@ class HomePage(QWidget):
         layout.addWidget(self.artwork(path, 160))
         title = label(project.name, "petCardName", wrap=True)
         title.setMaximumHeight(52)
-        layout.addWidget(title)
+        layout.addLayout(horizontal(title, None, button("改名", partial(self.studio.rename_pet, project), "quiet")))
         layout.addWidget(label("可部署到桌面" if path else "待制作立绘", "small"))
         open_button = button("打开控制台", partial(self.studio.enter_project, project), "quiet")
         launch = button("切换到桌面" if self.studio.pet.project else "部署到桌面",

@@ -233,8 +233,9 @@ class DesktopPet(QWidget):
                 self.switch_outfit(random.choice(choices).id)
 
     def load_motion_paths(self):
-        self.paths = {m.key: self.project.motion_paths(m.key, self.sprite)
-                      if self.project.playback_enabled(self.sprite, m.key) else [] for m in MOTIONS}
+        clips = {m.key: self.project.motion_paths(m.key, self.sprite) for m in MOTIONS}
+        self.paths = {key: self.project.playback_frames(key, self.sprite, frames, idle_frames=clips)
+                      if self.project.playback_enabled(self.sprite, key) else [] for key, frames in clips.items()}
         if not self.paths["idle_stand"]:
             self.paths["idle_stand"] = [self.project.portrait(self.sprite)]
 

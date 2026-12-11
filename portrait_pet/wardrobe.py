@@ -26,7 +26,8 @@ class WardrobePage(QWidget):
         self.list.currentItemChanged.connect(self.choose_outfit)
         entries.addWidget(self.list, 1)
         self.add = button("＋ 添加服装", studio.add_outfit)
-        entries.addWidget(self.add)
+        self.rename = button("改名", studio.rename_outfit, "quiet")
+        entries.addLayout(horizontal(self.add, self.rename))
         row.addWidget(list_card)
         self.tabs = QTabWidget()
         self.tabs.currentChanged.connect(self.switch_tab)
@@ -72,8 +73,7 @@ class WardrobePage(QWidget):
         render, body = card("变装预览", self.transform_status)
         body.addLayout(horizontal(label("从", "section"), self.source, label("换到", "section"), self.target, None))
         self.player = FramePlayer("先生成两套服装，再制作变装帧。",
-                                  lambda pixmap: self.studio.zoom_image(pixmap, "变装帧预览"),
-                                  interval=TRANSFORM_FRAME_MS, loop=False)
+                                  zoom_title="变装帧预览", interval=TRANSFORM_FRAME_MS)
         body.addWidget(self.player, 1)
         layout.addWidget(render, 1)
         prompt, prompt_layout = card("变装提示词")
@@ -157,7 +157,7 @@ class WardrobePage(QWidget):
         self.wear.setEnabled(bool(outfit and outfit.sprite and not chosen) and not busy and not changing)
         self.zoom.setEnabled(bool(outfit and outfit.sprite))
         self.add.setEnabled(bool(project.approved) and not busy)
-        self.list.setEnabled(not busy)
+        self.rename.setEnabled(bool(outfit))
         self.note.setEnabled(not busy)
         self.version.setEnabled(bool(self.version.count()) and not busy)
         self.generate.setEnabled(bool(project.approved and outfit and outfit.id != ORIGINAL_OUTFIT) and not busy)

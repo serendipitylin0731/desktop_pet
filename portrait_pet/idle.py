@@ -82,7 +82,7 @@ def idle_frames(opened, closed, motion):
     pivot = top + round(height * .64)
     for index in range(motion.count):
         pose = blink if index in (10, 32) else opened
-        phase = index % IDLE_BREATH_FRAMES / IDLE_BREATH_FRAMES
+        phase = (index % IDLE_BREATH_FRAMES) / (IDLE_BREATH_FRAMES - 1)
         rise = height * .006 * (1 - math.cos(math.tau * phase)) / 2
         if rise == 0:
             yield pose

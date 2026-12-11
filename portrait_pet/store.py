@@ -117,7 +117,7 @@ class Project:
 
     def outfit(self, outfit_id):
         if outfit_id == ORIGINAL_OUTFIT:
-            return Outfit(ORIGINAL_OUTFIT, "原始服装", self.approved)
+            return Outfit(ORIGINAL_OUTFIT, self.data.get("original_outfit_name", "原始服装"), self.approved)
         entry = self.data.get("outfits", {}).get(outfit_id)
         if entry is None:
             return None
@@ -128,6 +128,25 @@ class Project:
 
     def outfits(self):
         return [self.outfit(ORIGINAL_OUTFIT), *(self.outfit(key) for key in self.data.get("outfits", {}))]
+
+    def rename(self, name, *, outfit_id=None):
+        name = name.strip()
+        limit = 42 if outfit_id is None else 32
+        if not 1 <= len(name) <= limit:
+            raise ValueError(f"请输入 1 至 {limit} 个字的名称。")
+        with self._write_guard:
+            if outfit_id is None:
+                changes = {"name": name}
+            elif outfit_id == ORIGINAL_OUTFIT:
+                changes = {"original_outfit_name": name}
+            else:
+                outfits = dict(self.data.get("outfits", {}))
+                if outfit_id not in outfits:
+                    raise ValueError("请选择要改名的服装。")
+                outfits[outfit_id] = {**outfits[outfit_id], "name": name}
+                changes = {"outfits": outfits}
+            write_json(self.meta, {**self.data, **changes})
+            self.data.update(changes)
 
     def create_outfit(self, name):
         outfit_id = uuid4().hex
@@ -223,6 +242,22 @@ class Project:
         if not valid_id(active):
             return []
         return numbered_frames(folder / active, MOTION_BY_KEY[action].count)
+
+    def playback_frames(self, action, sprite, frames, *, idle_frames=None):
+        if not frames:
+            return []
+        if MOTION_BY_KEY[action].is_idle:
+            return [*frames[:-1], frames[0]]
+        start, end = MOTION_BY_KEY[action].postures
+        if idle_frames is None:
+            idle_frames = {key: self.motion_paths(key, sprite) for key in {start, end}}
+
+        def anchor(pose, fallback):
+            if idle_frames[pose]:
+                return idle_frames[pose][0]
+            return self.portrait(sprite) if pose == "idle_stand" else fallback
+
+        return [anchor(start, frames[0]), *frames[1:-1], anchor(end, frames[-1])]
 
     def select_motion(self, action, version, sprite=None):
         sprite = sprite or self.approved

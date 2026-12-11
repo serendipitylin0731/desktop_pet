@@ -1,5 +1,6 @@
 import json
 import re
+from math import isqrt
 from pathlib import Path
 from shutil import copyfile, rmtree
 from uuid import uuid4
@@ -59,13 +60,15 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     work = root / f".{version}.building"
     work.mkdir(parents=True)
     try:
-        avatar = data_uri(project.portrait(portrait).read_bytes(), "png")
-        anchors = []
+        anchors = {}
         for key in motion.dependencies:
             paths = project.motion_paths(key, portrait)
             if not paths:
                 raise GenerationError(f"缺少这套服装的「{MOTION_BY_KEY[key].label}」，请先完成依赖动作。")
-            anchors.append(data_uri(paths[0].read_bytes(), "png"))
+            anchors[key] = paths[0]
+        start_key, end_key = motion.postures
+        start = anchors.get(start_key, project.portrait(portrait))
+        end = anchors.get(end_key, start)
         guides = json.loads((ASSETS / "poses" / "geometry.json").read_text(encoding="utf-8"))
         _, stand_top, _, stand_bottom = guides["idle_stand"][0]
         scale = 510 / (stand_bottom - stand_top)
@@ -74,27 +77,43 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
             raise Stopped("已停止余下生成。")
         progress(f"{motion.label} · 正在生成{'睁眼与闭眼关键帧' if motion.is_idle else '动作图'}")
         guide_name = f"{motion.key}-1"
-        if motion.key in ("wave", "sit_wave") and re.search(r"(?:用|换成|改成)右手|右手(?:轻轻|缓缓|慢慢)?(?:挥|招|摆|抬)", note):
+        right_hand = motion.key in ("wave", "sit_wave") and bool(re.search(r"(?:用|换成|改成)右手|右手(?:轻轻|缓缓|慢慢)?(?:挥|招|摆|抬)", note))
+        if right_hand:
             guide_name += "-right"
         guide = ASSETS / "poses" / f"{guide_name}.jpg"
-        images = [avatar, data_uri(guide.read_bytes(), "jpeg")]
-        images.extend(anchors)
+        images = [data_uri(start.read_bytes(), "png"), data_uri(guide.read_bytes(), "jpeg")]
+        if start != end:
+            images.append(data_uri(end.read_bytes(), "png"))
         raw = generate(provider, motion_prompt(motion, note), images, "2048x2048")
         if cancelled.is_set():
             raise Stopped("已停止余下生成。")
         progress(f"{motion.label} · 正在{'对齐眼部并合成呼吸循环' if motion.is_idle else '分离帧与处理透明边缘'}")
-        tiles = atlas_tiles(raw, (2, 1) if motion.is_idle else (4, 4))
+        side = isqrt(len(geometry))
+        grid = (2, 1) if motion.is_idle else (side, side)
+        tiles = atlas_tiles(raw, grid)
         normalized = []
         for i, tile in enumerate(tiles):
             _, top, _, bottom = geometry[0 if motion.is_idle else i]
             height = round((bottom - top) * scale)
             baseline = round(595 + (bottom - stand_bottom) * scale)
             normalized.append(material(tile, height, baseline))
-        frames = idle_frames(normalized[0], normalized[1], motion) if motion.is_idle else normalized
+        if motion.is_idle:
+            frames = idle_frames(normalized[0], normalized[1], motion)
+        elif motion.keyframes:
+            from .motion_frames import key_pose_frames
+            progress(f"{motion.label} · 正在对齐固定部位并补齐中间帧")
+            with Image.open(start) as a, Image.open(end) as b:
+                frames = key_pose_frames(motion, normalized, a.convert("RGBA"), b.convert("RGBA"), right_hand)
+        else:
+            frames = normalized
         for i, frame in enumerate(frames, 1):
             if cancelled.is_set():
                 raise Stopped("已停止余下生成。")
-            save_png(frame, work / f"f{i:02}.png")
+            path = work / f"f{i:02}.png"
+            if not motion.is_idle and i in (1, motion.count):
+                copyfile(start if i == 1 else end, path)
+            else:
+                save_png(frame, path)
         if cancelled.is_set():
             raise Stopped("已停止余下生成。")
         write_json(work / "generation.json", {"note": note, "model": provider.model, "count": motion.count})

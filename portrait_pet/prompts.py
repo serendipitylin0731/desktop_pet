@@ -26,9 +26,8 @@ def portrait_prompt(note, selected, previous):
 
 
 def playback_timing(frame_ms, count):
-    return (f"播放器按行连续播放，每格停留 {frame_ms} 毫秒（约 {1000 / frame_ms:.1f} 帧/秒），"
-            f"全段 {count} 帧，播放时长 {count * frame_ms / 1000:.2f} 秒。"
-            "一格只推进一个帧间隔，行末到下一行首格也沿同一轨迹衔接。")
+    return (f"成品每帧停留 {frame_ms} 毫秒（约 {1000 / frame_ms:.1f} 帧/秒），"
+            f"全段 {count} 帧，播放时长 {count * frame_ms / 1000:.2f} 秒。")
 
 
 def motion_prompt(motion, note):
@@ -45,28 +44,34 @@ def motion_prompt(motion, note):
             f"{motion.timing_hint} 工坊会在同一姿态上合成呼吸；两栏维持相同呼吸相位。"
             + (f" 本次调整：{note.strip()}" if note.strip() else "")
         )
+    start, end = motion.postures
+    layout = "2列2行的四张关键姿势" if motion.keyframes else "4列4行的16帧连续动作"
+    if motion.key == "stretch":
+        layout = "3列3行的九张连续抬臂原画"
     prompt = (
-        "生成一张游戏动画精灵表，严格4列4行16格，行优先。图1是人物设定：每格必须是图1同一个人，"
-        "锁定三头身比例、发型、五官、衣服、鞋、描线和颜色。图2是精确的4×4动作模板："
-        "图2的灰模只标示姿态、动作幅度、脚底高度和时间顺序。逐格用图1的人物替换灰模，"
-        "保留图1的自然神态和细节，图2的人体线条和颜色不描入成品。"
-        "满画面清一色亮洋红 #FF00FF，均匀正方形网格无边线、无间隔、无编号，"
-        "每格一位完整人物，与相邻格分开，保留充足内边距，无边框、台面、影子、文字。"
-        f"{playback_timing(motion.frame_ms, motion.count)}"
-        f"本张画全段的第 1–{motion.count} 帧。"
-        "固定镜头、人物比例和视角。用连续的小步位移画出动作路径，起动、转向和收势时减小步幅，"
-        "只有参与动作的关节和衣摆随之移动。"
-        f"动作：{motion.direction} 节奏参考：{motion.timing_hint}"
+        f"绘制同一角色的透明贴纸动作原画，严格{layout}，从左至右逐行排列。"
+        "图1是当前服装的起始待机全身原图。图2只规定各格的动作轨迹。"
+        "每格沿用图1的镜头距离、头宽、四肢长度、脸、发型和衣着，头顶到双鞋完整入画，"
+        "不裁腿、不画半身，不因伸手而缩小人物或水平移位。"
+        "各格同样大小、无边框与文字，纯洋红 #FF00FF 背景，格间留白。"
+        f"{playback_timing(motion.frame_ms, motion.count)}动作：{motion.direction} 节奏：{motion.timing_hint}"
     )
-    for number, key in enumerate(motion.dependencies, 3):
-        pose = "抱膝坐姿" if key == "idle_sit" else "自然站姿"
-        prompt += f" 图{number}是当前服装已完成的{pose}，对应姿势沿用它的人物比例、着地点和轮廓。"
-
+    if motion.keyframes:
+        numbers = "、".join(str(i + 1) for i in motion.keyframes)
+        prompt += f" 各格依次对应最终第{numbers}帧；第一格复制图1。其余间隔由播放器素材制作程序补出。"
+    else:
+        prompt += f" 画第 1–{motion.count} 帧。首末两格均复制图1。"
+    if start != end:
+        prompt += (" 图3是最终的待机全身原图，第四格复制图3。第二格完成约三分之一的屈伸，"
+                   "第三格完成约三分之二。沿同一竖直路径逐渐移动髋部，双脚始终接地，禁止提前坐稳或提前站直。")
     if motion.key in ("wave", "sit_wave"):
-        resting = "膝上" if motion.key == "sit_wave" else "身侧"
-        prompt += (f" 图2赭色前臂标识整套动作唯一挥动的手，它在每格都在画面同一侧。另一只手全程放在{resting}。"
-                   "第1至4格从原位经腰、胸逐渐抬手，第5至12格手肘停稳、手腕小幅往返，"
-                   "第13至16格沿同侧收手。逐格跟随该格标记的位置，发缝和衣襟朝向全程相同，成图保留原衣色。")
+        prompt += (" 图2赭色手是唯一挥动的手。四格分别画自然放下、抬起经过胸侧、耳侧举起张开的手掌、"
+                   "同一只手向外轻摆。掌心朝观众，五指自然分开，禁止握拳或双手交叠。肘和手始终在同侧。"
+                   "另一臂、头部、双脚和身体中轴与图1重合，只有这一臂发生变化。")
+    elif motion.key == "stretch":
+        prompt += " 九格只画抬臂上行的半程，逐步从双臂垂下、向外展开、屈肘、经过肩侧到向头顶上方舒展。第八和第九格在顶点轻停，回程由程序逆序播放。脚尖朝向、两鞋间距和裙裤下摆保持图1原样，全程不踮脚。"
+    elif motion.key in ("sit_pout", "sit_doze"):
+        prompt += " 逐格复制图1坐姿、双膝、鞋尖和坐地接触点。四格仅逐渐改变嘴型或眼睑、头部轻点，全程不得切为站姿或近景。"
     if note.strip():
         prompt += f" 本次调整：{note.strip()}"
     return prompt

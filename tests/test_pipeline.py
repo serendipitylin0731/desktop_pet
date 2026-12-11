@@ -51,6 +51,16 @@ def idle_pair_fixture():
     return out.getvalue()
 
 
+def pose_grid_fixture(side=2):
+    pose = Image.open(BytesIO(idle_pair_fixture())).crop((0, 65, 400, 735)).resize((230, 380))
+    sheet = Image.new("RGB", (400 * side, 400 * side), "#ff00ff")
+    for i in range(side * side):
+        sheet.paste(pose, ((i % side) * 400 + 85, (i // side) * 400 + 10))
+    out = BytesIO()
+    sheet.save(out, "PNG")
+    return out.getvalue()
+
+
 class PipelineTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -101,15 +111,23 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(api.call_args.args[2]), 4)
         self.project.data.update(portraits=[first, next_version], approved=first)
         self.project.save()
-        for key in ("idle_stand", "idle_sit", "jump", "stand2sit"):
+        for key in ("idle_stand", "idle_sit", "jump", "stand2sit", "stretch"):
             motion = MOTION_BY_KEY[key]
-            sheet = idle_pair_fixture() if motion.is_idle else render_fixture(4)
+            if motion.is_idle:
+                sheet = idle_pair_fixture()
+            elif motion.keyframes:
+                sheet = pose_grid_fixture(3 if key == "stretch" else 2)
+            else:
+                sheet = render_fixture(4)
             with patch("portrait_pet.workflow.generate", return_value=sheet) as api:
                 version = make_motion(self.project, first, motion, self.config, "动作轻一点", lambda _: None, self.cancelled)
             self.assertEqual(api.call_count, 1)
             prompt, refs = api.call_args.args[1:3]
-            self.assertEqual(refs[2:], [data_uri(self.project.motion_paths(dep, first)[0].read_bytes(), "png")
-                                        for dep in motion.dependencies])
+            source, target = motion.postures
+            before = self.project.portrait(first) if motion.is_idle else self.project.motion_paths(source, first)[0]
+            self.assertEqual(refs[0], data_uri(before.read_bytes(), "png"))
+            after = self.project.motion_paths(target, first)[0] if target != source else before
+            self.assertEqual(refs[2:], [data_uri(after.read_bytes(), "png")] if source != target else [])
             self.assertIn("轻一点", prompt)
             self.assertIn(f"{1000 / motion.frame_ms:.1f} 帧/秒", prompt)
             self.assertIn(f"{motion.count * motion.frame_ms / 1000:.2f} 秒", prompt)
@@ -121,8 +139,19 @@ class PipelineTest(unittest.TestCase):
             if motion.is_idle:
                 self.check_idle_cycle(frames)
             else:
-                self.assertIn("第 1–16 帧", prompt)
-                self.assertEqual(len({path.read_bytes() for path in frames}), motion.count)
+                layout = {"stand2sit": "四张关键姿势", "stretch": "九张连续抬臂原画"}
+                self.assertIn(layout.get(key, "第 1–16 帧"), prompt)
+                self.assertEqual(frames[0].read_bytes(), before.read_bytes())
+                self.assertEqual(frames[-1].read_bytes(), after.read_bytes())
+                if key == "stretch":
+                    with Image.open(before) as img:
+                        ref = np.asarray(img)[530:]
+                    for path in frames:
+                        with Image.open(path) as img:
+                            np.testing.assert_array_equal(np.asarray(img)[530:], ref)
+                    self.assertEqual(frames[2].read_bytes(), frames[-3].read_bytes())
+                else:
+                    self.assertGreater(len({path.read_bytes() for path in frames}), 3)
         with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
             make_transform(self.project, first, next_version, self.config, "保留微笑", lambda _: None, self.cancelled)
         prompt = api.call_args.args[1]
@@ -160,7 +189,7 @@ class PipelineTest(unittest.TestCase):
         for blink, opened in ((10, 34), (32, 8)):
             self.assertGreater(frames[blink][:, :, :3].sum(), frames[opened][:, :, :3].sum())
         self.assertFalse(np.array_equal(base, frames[IDLE_BREATH_FRAMES // 2]))
-        self.assertTrue(np.array_equal(frames[-1], frames[1]))
+        self.assertTrue(np.array_equal(frames[-1], frames[0]))
 
     def test_indistinguishable_eye_keys_are_rejected(self):
         motion = MOTION_BY_KEY["idle_stand"]
@@ -199,10 +228,10 @@ class PipelineTest(unittest.TestCase):
     def test_reference_assets_match_catalog(self):
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
-        self.assertEqual(len(MOTIONS), 23)
-        self.assertEqual(sum(m.count for m in MOTIONS), 432)
+        self.assertEqual(len(MOTIONS), 22)
+        self.assertEqual(sum(m.count for m in MOTIONS), 416)
         for motion in MOTIONS:
-            self.assertEqual(len(geometry[motion.key]), 1 if motion.is_idle else motion.count)
+            self.assertEqual(len(geometry[motion.key]), 1 if motion.is_idle else len(motion.keyframes) or motion.count)
             self.assertTrue((ASSETS / "poses" / f"{motion.key}-1.jpg").is_file())
 
     def test_waving_guide_matches_requested_hand(self):

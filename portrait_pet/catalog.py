@@ -43,6 +43,27 @@ class Motion:
         return ("idle_sit",) if self.group == "坐姿动作" else ("idle_stand",)
 
     @property
+    def postures(self):
+        if self.key == "stand2sit":
+            return "idle_stand", "idle_sit"
+        if self.key == "sit2stand":
+            return "idle_sit", "idle_stand"
+        pose = "idle_sit" if self.key == "idle_sit" or self.group == "坐姿动作" else "idle_stand"
+        return pose, pose
+
+    @property
+    def keyframes(self):
+        if self.key in ("stand2sit", "sit2stand"):
+            return (0, 5, 10, 15)
+        if self.key in ("wave", "sit_wave"):
+            return (0, 2, 4, 6)
+        if self.key == "stretch":
+            return tuple(range(9))
+        if self.key in ("sit_pout", "sit_doze"):
+            return (0, 2, 4, 7)
+        return ()
+
+    @property
     def frame_ms(self):
         return IDLE_FRAME_MS if self.is_idle else FRAME_MS
 
@@ -70,8 +91,6 @@ MOTIONS = (
            "上臂缓缓抬起后保持稳定，主要用手腕沿小弧线摆动，换向时收小位移。"),
     Motion("stretch", "伸懒腰", "站立动作", 16, "双手伸过头顶向外舒展，闭眼深呼吸，再回到自然站姿。",
            "双肘先弯再伸，手掌接近头顶时减速，伸展后逐渐放松。"),
-    Motion("turn", "转身回望", "站立动作", 16, "双脚小幅转动，身体转成侧身，回头看向镜头，再转回正面。",
-           "由肩带动头部和躯干转动，视线随后跟上，回正时沿相反顺序收势。"),
     Motion("cheer", "欢呼", "站立动作", 16, "笑着举起双拳做出庆祝姿势，轻轻踮脚，然后放下双手。",
            "两只拳头连续上举，脚跟随上举轻抬，再缓缓落稳。"),
     Motion("surprised", "惊讶", "站立动作", 16, "双手短暂抬向脸颊，眼睛睁大、嘴微张，稍后放松复位。",

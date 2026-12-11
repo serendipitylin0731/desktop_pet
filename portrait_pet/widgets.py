@@ -120,13 +120,17 @@ class GenerationSpinner(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        ring = QRectF(self.rect()).adjusted(3, 3, -3, -3)
         with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(QPen(surface_color("#dfd4c7", "#665449"), 2))
-            painter.drawEllipse(ring)
-            painter.setPen(QPen(surface_color("#9e482b", "#df9673"), 2.5, Qt.SolidLine, Qt.RoundCap))
-            painter.drawArc(ring, self.angle * 16, 112 * 16)
+            draw_spinner(painter, self.rect(), self.angle)
+
+
+def draw_spinner(painter, rect, angle):
+    ring = QRectF(rect).adjusted(3, 3, -3, -3)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(surface_color("#dfd4c7", "#665449"), 2))
+    painter.drawEllipse(ring)
+    painter.setPen(QPen(surface_color("#9e482b", "#df9673"), 2.5, Qt.SolidLine, Qt.RoundCap))
+    painter.drawArc(ring, angle * 16, 112 * 16)
 
 
 def selection_overlay(selection, size):

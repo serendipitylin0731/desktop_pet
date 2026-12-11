@@ -1,8 +1,9 @@
 from functools import partial
 
-from PySide6.QtCore import QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import QListView, QListWidget, QListWidgetItem, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialog, QLineEdit, QListView,
+                               QListWidget, QListWidgetItem, QPlainTextEdit, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
 from .catalog import FRAME_MS
 from .worker import Worker
@@ -10,13 +11,17 @@ from .widgets import Artboard, button, horizontal, label
 
 
 class FramePlayer(QWidget):
-    def __init__(self, empty, zoom, *, interval=FRAME_MS, loop=True, selection=None):
+    def __init__(self, empty, *, zoom_title=None, interval=FRAME_MS, selection=None):
         super().__init__()
         self.frames = []
         self.pixmaps = {}
         self.thumbnail_job = None
         self.thumbnails_ready = False
-        self.loop = loop
+        self.empty = empty
+        self.zoom_title = zoom_title
+        self.enlarged = None
+        self.held_key = None
+        self.direction = 1
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -28,7 +33,11 @@ class FramePlayer(QWidget):
         self.play = button("播放", self.toggle_play)
         self.previous = button("上一帧", partial(self.relative_frame, -1), "quiet")
         self.next = button("下一帧", partial(self.relative_frame, 1), "quiet")
-        self.zoom = button("放大", lambda: zoom(self.preview.pixmap), "quiet")
+        self.zoom = button("放大", self.open_zoom, "quiet")
+        self.zoom.setVisible(bool(zoom_title))
+        self.previous.setToolTip("← 或小键盘 4，长按按原速后退")
+        self.next.setToolTip("→ 或小键盘 6，长按按原速前进")
+        self.play.setToolTip("从第一帧播放一轮，然后回到第一帧")
         controls = horizontal(self.play, self.previous, self.next, self.status, None, self.zoom)
         if selection is not None:
             controls.addWidget(selection)
@@ -51,9 +60,13 @@ class FramePlayer(QWidget):
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.set_frames([])
+        QApplication.instance().installEventFilter(self)
 
     def set_frames(self, frames):
         self.pause()
+        if self.enlarged:
+            self.enlarged.timer.setInterval(self.timer.interval())
+            self.enlarged.set_frames(frames)
         if frames and frames == self.frames:
             with QSignalBlocker(self.timeline):
                 self.timeline.setCurrentRow(0)
@@ -107,6 +120,7 @@ class FramePlayer(QWidget):
         self.start_thumbnails()
 
     def hideEvent(self, event):
+        self.pause()
         self.stop_thumbnails()
         super().hideEvent(event)
 
@@ -139,25 +153,82 @@ class FramePlayer(QWidget):
             self.pause()
             self.render_frame(index)
 
-    def toggle_play(self):
-        if self.timer.isActive():
-            self.pause()
-        elif self.frames:
-            if not self.loop and self.timeline.currentRow() == len(self.frames) - 1:
-                self.timeline.setCurrentRow(0)
-            self.timer.start()
-            self.play.setText("暂停")
-
-    def pause(self):
-        self.timer.stop()
-        self.play.setText("播放")
-
-    def tick(self):
-        index = self.timeline.currentRow() + 1
-        if index == len(self.frames) and not self.loop:
-            self.pause()
-            return
-        index %= len(self.frames)
+    def show_frame(self, index):
         with QSignalBlocker(self.timeline):
             self.timeline.setCurrentRow(index)
         self.render_frame(index)
+
+    def toggle_play(self):
+        if self.frames:
+            self.pause()
+            self.show_frame(0)
+            self.play.setText("重播")
+            self.timer.start()
+
+    def pause(self):
+        self.timer.stop()
+        self.held_key = None
+        self.direction = 1
+        self.play.setText("播放")
+
+    def tick(self):
+        index = (self.timeline.currentRow() + self.direction) % len(self.frames)
+        self.show_frame(index)
+        if self.held_key is None and index == 0:
+            self.pause()
+
+    def eventFilter(self, target, event):
+        kind = event.type()
+        if kind == QEvent.WindowDeactivate and target is self.window():
+            if self.held_key is not None:
+                self.pause()
+        if kind not in (QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride):
+            return False
+        if not self.frames or not self.isVisible() or not isinstance(target, QWidget) or target.window() is not self.window():
+            return False
+        key = event.key()
+        keypad = bool(event.modifiers() & Qt.KeypadModifier)
+        if key == Qt.Key_Left or (keypad and key == Qt.Key_4):
+            direction = -1
+        elif key == Qt.Key_Right or (keypad and key == Qt.Key_6):
+            direction = 1
+        else:
+            return False
+        if event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        if kind == QEvent.KeyRelease and self.held_key == key:
+            if not event.isAutoRepeat():
+                self.pause()
+            return True
+        control = target
+        while control is not None:
+            if isinstance(control, (QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QAbstractSpinBox)):
+                return False
+            control = control.parentWidget()
+        event.accept()
+        if kind == QEvent.KeyPress and not event.isAutoRepeat() and self.held_key != key:
+            self.relative_frame(direction)
+            self.held_key, self.direction = key, direction
+            self.timer.start()
+        return True
+
+    def open_zoom(self):
+        if not self.frames or not self.zoom_title:
+            return
+        self.pause()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.zoom_title)
+        screen = self.screen().availableGeometry()
+        dialog.resize(min(980, screen.width()), min(900, screen.height()))
+        self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval())
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(large)
+        large.set_frames(self.frames)
+        large.show_frame(self.timeline.currentRow())
+        try:
+            dialog.exec()
+            if self.frames:
+                self.show_frame(large.timeline.currentRow())
+        finally:
+            self.enlarged = None
+            dialog.deleteLater()

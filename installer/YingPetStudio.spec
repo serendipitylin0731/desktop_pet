@@ -4,13 +4,16 @@ import sys
 
 root = Path(SPECPATH).parent
 license_files = []
-for name in ("PySide6-Essentials", "shiboken6", "Pillow", "numpy", "scipy", "pyinstaller"):
+for name in ("PySide6-Essentials", "shiboken6", "Pillow", "numpy", "scipy", "opencv-python-headless", "pyinstaller"):
     package = distribution(name)
     for path in package.files or ():
         if ".dist-info" in str(path) and path.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
             license_files.append((str(package.locate_file(path)), f"licenses/{name}"))
         elif ".dist-info" in str(path) and "licenses" in path.parts and path.suffix in (".txt", ".md"):
             license_files.append((str(package.locate_file(path)), f"licenses/{name}"))
+for path in distribution("opencv-python-headless").files or ():
+    if path.parts[0] == "cv2" and path.name.startswith("LICENSE"):
+        license_files.append((str(distribution("opencv-python-headless").locate_file(path)), "licenses/OpenCV"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():
     license_files.append((str(python_license), "licenses/Python"))

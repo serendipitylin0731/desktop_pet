@@ -20,7 +20,7 @@ from portrait_pet.seedream import Provider
 from portrait_pet.store import Library, ORIGINAL_OUTFIT, write_json
 from portrait_pet.studio import Studio
 from portrait_pet.workflow import Stopped
-from test_pipeline import idle_pair_fixture, render_fixture
+from test_pipeline import pose_grid_fixture, idle_pair_fixture, render_fixture
 
 
 class StudioTest(unittest.TestCase):
@@ -263,7 +263,11 @@ class StudioTest(unittest.TestCase):
         page.player.timer.timeout.connect(playback.quit)
         QTimer.singleShot(2500, playback, playback.quit)
         playback.exec()
-        self.assertEqual(page.player.timeline.currentRow(), 2)
+        self.assertEqual(page.player.timeline.currentRow(), 1)
+        for _ in range(15):
+            page.player.tick()
+        self.assertEqual(page.player.timeline.currentRow(), 0)
+        self.assertFalse(page.player.timer.isActive())
         ui.set_stage(3)
         self.assertFalse(page.player.timer.isActive())
         ui.desktop_page.start.click()
@@ -303,6 +307,142 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(self.pet.isVisible())
         self.assertFalse(self.pet.tray.isVisible())
         self.assertIsNone(self.library.settings["active_project"])
+
+    def test_keypad_hold_single_play_and_zoom(self):
+        self.add_pet()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        player = page.player
+        path = self.base / "art.png"
+        path.write_bytes(render_fixture())
+        player.set_frames([path] * 5)
+        player.timer.setInterval(90)
+        QTest.keyClick(page.tree, Qt.Key_4, Qt.KeypadModifier)
+        self.assertEqual(player.timeline.currentRow(), 4)
+        QTest.keyPress(page.tree, Qt.Key_6, Qt.KeypadModifier)
+        self.assertEqual(player.timeline.currentRow(), 0)
+        loop = QEventLoop()
+        player.timer.timeout.connect(loop.quit)
+        QTimer.singleShot(1500, loop, loop.quit)
+        loop.exec()
+        self.assertEqual(player.timeline.currentRow(), 1)
+        QTest.keyRelease(page.tree, Qt.Key_6, Qt.KeypadModifier)
+        self.assertFalse(player.timer.isActive())
+        page.note.setEnabled(True)
+        page.note.setFocus()
+        page.note.setPlainText("测试提示词")
+        QTest.keyClick(page.note, Qt.Key_Left)
+        self.assertEqual(player.timeline.currentRow(), 1)
+        state = []
+
+        def in_zoom():
+            large = player.enlarged
+            try:
+                state.append((large.timeline.currentRow(), large.timer.interval()))
+                QTest.keyClick(large.timeline, Qt.Key_Right)
+                state.append(large.timeline.currentRow())
+                large.play.click()
+                state.append(large.timeline.currentRow())
+                for _ in range(5):
+                    large.tick()
+                state.append((large.timeline.currentRow(), large.timer.isActive()))
+                large.previous.click()
+            finally:
+                large.window().accept()
+
+        QTimer.singleShot(0, in_zoom)
+        player.zoom.click()
+        self.assertEqual(state, [(1, 90), 2, 0, (0, False)])
+        self.assertEqual(player.timeline.currentRow(), 4)
+
+    def test_motion_queue_shows_active_row_and_previews_completed_action_during_next_job(self):
+        p = self.add_pet()
+        v = uuid4().hex
+        path = p.portrait(v)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(render_fixture())
+        p.data.update(approved=v, portraits=[v])
+        p.save()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        gates = {key: threading.Event() for key in ("idle_stand", "jump")}
+        for key in gates:
+            page.items[key].setCheckState(0, Qt.Checked)
+
+        def wait_until(predicate):
+            if not predicate():
+                loop = QEventLoop()
+                poll = QTimer(loop, interval=20)
+                poll.timeout.connect(lambda: loop.quit() if predicate() else None)
+                poll.start()
+                QTimer.singleShot(5000, loop, loop.quit)
+                loop.exec()
+            self.assertTrue(predicate(), self.ui.status_text.text())
+
+        def make(proj, sprite, motion, provider, note, progress, cancelled):
+            if not gates[motion.key].wait(8):
+                raise RuntimeError("Timed out waiting for the test")
+            version = uuid4().hex
+            folder = proj.assets_for(sprite, motion.key) / version
+            folder.mkdir(parents=True)
+            for number in range(1, motion.count + 1):
+                shutil.copyfile(path, folder / f"f{number:02}.png")
+            write_json(folder / "generation.json", {})
+            return version
+
+        with patch("portrait_pet.studio.make_motion", side_effect=make):
+            page.batch.click()
+            try:
+                wait_until(lambda: page.running == "idle_stand")
+                page.tree.setCurrentItem(page.items["jump"])
+                self.assertIn("等待生成", page.motion_badge.text())
+                page.tree.setCurrentItem(page.items["idle_stand"])
+                self.assertIn("正在生成", page.motion_badge.text())
+                option = QStyleOptionViewItem()
+                delegate = page.tree.itemDelegateForColumn(0)
+                delegate.initStyleOption(option, page.tree.currentIndex())
+                self.assertFalse(option.features & QStyleOptionViewItem.HasCheckIndicator)
+                self.assertFalse(option.icon.isNull())
+                gates["idle_stand"].set()
+                wait_until(lambda: page.running == "jump")
+                self.assertTrue(self.ui.busy)
+                self.assertEqual(len(page.player.frames), 48)
+                self.assertIn("48 帧", page.motion_badge.text())
+                self.assertIsNone(page.items["idle_stand"].data(0, Qt.CheckStateRole))
+            finally:
+                for gate in gates.values():
+                    gate.set()
+                self.wait_job()
+        self.assertFalse(page.queued)
+        self.assertFalse(page.spinner_timer.isActive())
+
+    def test_renames_persist_without_changing_assets_or_queued_choices(self):
+        p = self.add_pet()
+        v = uuid4().hex
+        path = p.portrait(v)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(render_fixture())
+        p.data.update(approved=v, portraits=[v])
+        suit = p.create_outfit("春装")
+        self.ui.set_stage(1)
+        self.ui.motion_page.items["idle_stand"].setCheckState(0, Qt.Checked)
+        self.ui.set_stage(2)
+        w = self.ui.wardrobe_page
+        for outfit, name in ((ORIGINAL_OUTFIT, "白裙"), (suit, "新春")):
+            w.refresh(outfit)
+            with patch("portrait_pet.studio.QInputDialog.getText", return_value=(name, True)):
+                w.rename.click()
+            self.assertEqual(w.outfit_status.text(), name)
+        self.assertEqual(self.ui.motion_page.outfits.currentText(), "白裙")
+        self.assertEqual(self.ui.motion_page.selected_keys(), ["idle_stand"])
+        with patch("portrait_pet.studio.QInputDialog.getText", return_value=(" 云雀 ", True)):
+            self.ui.rename_pet(p)
+        self.assertEqual(self.ui.pet_name.text(), "云雀")
+        saved = Library(self.base).lookup(p.id)
+        self.assertEqual((saved.name, saved.outfit(suit).name, saved.desktop_outfit().name), ("云雀", "新春", "白裙"))
+        self.assertEqual(saved.approved, v)
+        with self.assertRaises(ValueError):
+            saved.rename("  ")
 
     def test_motion_group_selection_and_prerequisite_tooltips(self):
         p = self.add_pet()
@@ -420,7 +560,7 @@ class StudioTest(unittest.TestCase):
         motion.outfits.setCurrentIndex(motion.outfits.findData(outfit.id))
         motion.tree.setCurrentItem(motion.items["wave"])
         motion.items["idle_stand"].setCheckState(0, Qt.Checked)
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture()]):
             motion.submit.click()
             self.wait_job()
         self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)

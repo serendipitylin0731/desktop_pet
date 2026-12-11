@@ -61,7 +61,8 @@ def motion_pose(key, index, count):
                         (0.68, outer), (0.79, raised), (1, base)], t), expression
     if key == "stretch":
         changed = {**base, "el": (88, 74), "er": (168, 74), "hl": (94, 25), "hr": (162, 25)}
-        expression = "blink" if 0.26 < t < 0.78 else expression
+        midway = {**base, "el": (73, 127), "er": (183, 127), "hl": (65, 100), "hr": (191, 100)}
+        return pose_at([(0, base), (.21, midway), (.46, changed), (.60, changed), (1, base)], t), "blink" if t > .21 else expression
     elif key == "cheer":
         lifted = shift(base, 0, -5)
         changed = {**lifted, "el": (83, 89), "er": (173, 89), "hl": (80, 56), "hr": (176, 56)}
@@ -69,10 +70,6 @@ def motion_pose(key, index, count):
     elif key == "surprised":
         changed = {**base, "el": (99, 118), "er": (157, 118), "hl": (104, 81), "hr": (152, 81)}
         expression = "open" if 0.25 < t < 0.72 else expression
-    elif key == "turn":
-        changed = {joint: (126 + (x - 128) * 0.55 + (10 if joint == "head" else 0), y)
-                   for joint, (x, y) in base.items()}
-        expression = "side" if 0.28 < t < 0.76 else expression
     elif key == "sit_clap":
         apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (104, 153), "hr": (152, 153)}
         touch = {**apart, "hl": (124, 153), "hr": (131, 153)}
@@ -188,25 +185,32 @@ def main():
             geometry[motion.key] = [box]
             pair.save(assets / f"{motion.key}-1.jpg", quality=89, subsampling=0, optimize=True)
             continue
-        for sheet in range(motion.count // 16):
-            atlas = Image.new("RGB", (CELL * 4, CELL * 4), "#ff00ff")
-            right_hand = atlas.copy() if motion.key in ("wave", "sit_wave") else None
-            for tile in range(16):
-                pose, expression = motion_pose(motion.key, sheet * 16 + tile, motion.count)
-                frame = figure(pose, expression)
-                geometry[motion.key].append(frame.getbbox())
-                origin = (tile % 4 * CELL, tile // 4 * CELL)
-                if right_hand is not None:
-                    marker = ImageDraw.Draw(frame)
-                    marker.line((pose["er"], pose["hr"]), fill="#ab6035", width=9)
-                    x, y = pose["hr"]
-                    marker.ellipse((x-6, y-6, x+6, y+6), fill="#ab6035")
-                    mirrored = ImageOps.mirror(frame)
-                    right_hand.paste(mirrored, origin, mirrored)
-                atlas.paste(frame, origin, frame)
-            atlas.save(assets / f"{motion.key}-{sheet + 1}.jpg", quality=89, subsampling=0, optimize=True)
-            if right_hand is not None:
-                right_hand.save(assets / f"{motion.key}-{sheet + 1}-right.jpg", quality=89, subsampling=0, optimize=True)
+        indices = motion.keyframes or tuple(range(motion.count))
+        columns = math.isqrt(len(indices))
+        atlas = Image.new("RGB", (CELL * columns, CELL * columns), "#ff00ff")
+        wave = motion.key in ("wave", "sit_wave")
+        right_hand = atlas.copy() if wave else None
+        for tile, index in enumerate(indices):
+            pose, expression = motion_pose(motion.key, index, motion.count)
+            frame = figure(pose, expression)
+            origin = (tile % columns * CELL, tile // columns * CELL)
+            if wave:
+                marker = ImageDraw.Draw(frame)
+                marker.line((pose["er"], pose["hr"]), fill="#ab6035", width=9)
+                x, y = pose["hr"]
+                marker.ellipse((x-6, y-6, x+6, y+6), fill="#ab6035")
+                if tile >= 2:
+                    tilt = 3 if tile == 3 else -2
+                    for offset, length in ((-5, 9), (-2, 12), (1, 13), (4, 10)):
+                        marker.line((x+offset, y, x+offset+tilt, y-length), fill="#ab6035", width=2)
+                    marker.line((x-3, y, x-9, y-5), fill="#ab6035", width=3)
+                mirrored = ImageOps.mirror(frame)
+                right_hand.paste(mirrored, origin, mirrored)
+            geometry[motion.key].append(frame.getbbox())
+            atlas.paste(frame, origin, frame)
+        atlas.save(assets / f"{motion.key}-1.jpg", quality=89, subsampling=0, optimize=True)
+        if right_hand is not None:
+            right_hand.save(assets / f"{motion.key}-1-right.jpg", quality=89, subsampling=0, optimize=True)
     (assets / "geometry.json").write_text(json.dumps(geometry, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
