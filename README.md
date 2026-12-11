@@ -90,8 +90,6 @@ python3 main.py
 
 WSL 启动器会调用 Windows Python 加载当前工作区的代码。窗口使用 Windows 原生任务栏、系统箭头光标和资源管理器文件选择器。已有桌宠继续保存在 `~/.local/share/YingPetStudio`，也支持原来的 `YINGPET_DATA_DIR`。
 
-工作区中有 `reports/motion-audit.html` 时，首页右上角会显示「动作实测报告」。点击即可在浏览器中并排播放两位角色的动作、逐帧查看问题位置和实测速度。也可以直接打开这个 HTML 文件离线查看。
-
 首次配置时，需要 Windows 已安装 64 位 Python 3.10–3.13，并启用 WSL 的 Windows 程序互操作。以下以 Python 3.10 为例。在 WSL 的仓库根目录执行一次，可将 `-3.10` 换为已安装的支持版本。
 
 ```bash

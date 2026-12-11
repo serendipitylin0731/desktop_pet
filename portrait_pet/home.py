@@ -1,14 +1,11 @@
 from functools import partial
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from .catalog import ASSETS
 from .widgets import button, horizontal, label
-
-
-MOTION_REPORT = ASSETS.parent / "reports" / "motion-audit.html"
 
 
 class PetCard(QFrame):
@@ -35,8 +32,7 @@ class HomePage(QWidget):
         layout.setContentsMargins(34, 25, 34, 24)
         layout.setSpacing(18)
         self.settings = button("生图设置", studio.provider_dialog)
-        self.report = button("动作实测报告", self.open_report)
-        layout.addLayout(horizontal(label("我的桌宠", "homeTitle"), None, self.report, self.settings))
+        layout.addLayout(horizontal(label("我的桌宠", "homeTitle"), None, self.settings))
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -49,10 +45,6 @@ class HomePage(QWidget):
         self.scroll.setWidget(self.shelf)
         layout.addWidget(self.scroll, 1)
 
-    def open_report(self):
-        if not MOTION_REPORT.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(MOTION_REPORT))):
-            self.studio.status(f"无法打开动作实测报告，请检查文件：{MOTION_REPORT}", error=True)
-
     def resizeEvent(self, event):
         super().resizeEvent(event)
         desired = 4 if self.width() >= 1470 else 3 if self.width() >= 1100 else 2
@@ -61,7 +53,6 @@ class HomePage(QWidget):
             self.refresh()
 
     def refresh(self):
-        self.report.setVisible(MOTION_REPORT.is_file())
         pet = self.studio.pet
         projects = self.studio.library.projects()
         active = pet.project
