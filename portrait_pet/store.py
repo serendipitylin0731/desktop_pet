@@ -7,7 +7,8 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import INTERVAL_LIMITS, MEAN_INTERVALS, MOTION_BY_KEY, TRANSFORM_COUNT, generation_order
+from .catalog import (INTERVAL_LIMITS, LEGACY_GESTURE_COUNT, MEAN_INTERVALS,
+                      MOTION_BY_KEY, TRANSFORM_COUNT, generation_order)
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 ORIGINAL_OUTFIT = "original"
@@ -50,13 +51,19 @@ def valid_id(value):
     return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
 
 
-def numbered_frames(folder, count):
-    names = [f"f{i:02}.png" for i in range(1, count + 1)]
+def numbered_frames(folder, count=None, *, infer=()):
     try:
         with os.scandir(folder) as entries:
             files = {os.path.normcase(entry.name): entry.name for entry in entries if entry.is_file()}
     except (FileNotFoundError, NotADirectoryError):
         return []
+    if count is None:
+        # Old clips may omit the count. A partial long clip must not be
+        # shortened to the first 16 files just because they all exist.
+        count = max((int(name[1:3]) for name in files if re.fullmatch(r"f[0-9]{2}\.png", name)), default=0)
+        if count not in infer:
+            return []
+    names = [f"f{i:02}.png" for i in range(1, count + 1)]
     return [folder / files[name] for name in names] if files.keys() >= set(names) else []
 
 
@@ -292,21 +299,29 @@ class Project:
             write_json(self.meta, {**self.data, "motion_playback": settings})
             self.data["motion_playback"] = settings
 
-    def motion_paths(self, action, sprite=None):
+    def motion_paths(self, action, sprite=None, *, version=None):
         sprite = sprite or self.approved
         if not sprite:
             return []
         folder = self.assets_for(sprite, action)
-        active = self.data.get("motion_versions", {}).get(sprite, {}).get(action)
-        if not valid_id(active):
+        if version is None:
+            version = self.data.get("motion_versions", {}).get(sprite, {}).get(action)
+        if not valid_id(version):
             return []
         motion = MOTION_BY_KEY[action]
-        count = motion.count
-        if not motion.is_idle:
-            count = read_json(folder / active / "generation.json").get("count", 16)
-            if type(count) is not int or count not in (16, motion.count):
-                return []
-        return numbered_frames(folder / active, count)
+        clip = folder / version
+        if motion.is_idle:
+            return numbered_frames(clip, motion.count)
+        supported = (motion.count, 16 if motion.is_transition else LEGACY_GESTURE_COUNT)
+        info = read_json(clip / "generation.json")
+        if "count" not in info:
+            if "frame_ms" in info:
+                supported = tuple(n for n in supported if motion.interval_for(n) == info["frame_ms"])
+            return numbered_frames(clip, infer=supported)
+        count = info["count"]
+        if type(count) is not int or count not in supported:
+            return []
+        return numbered_frames(clip, count)
 
     def playback_frames(self, action, sprite, frames, *, idle_frames=None):
         if not frames:

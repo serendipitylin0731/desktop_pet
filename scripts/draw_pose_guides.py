@@ -4,7 +4,7 @@ import math
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from portrait_pet.catalog import ASSETS, MOTIONS
@@ -35,91 +35,111 @@ def pose_at(keyframes, position):
     return keyframes[-1][1]
 
 
-def shift(pose, x, y, joints=None):
-    names = pose.keys() if joints is None else joints
-    return {**pose, **{n: (pose[n][0] + x, pose[n][1] + y) for n in names}}
+def rock_pose(tile):
+    # Rotate the spine and head about the hips. The hands rest on the knees
+    # throughout, so neither the leg silhouette nor the contact points move.
+    angle = math.radians((0, -3, 0, 3)[tile])
+    cx, cy = SIT["hip"]
+    pose = SIT.copy()
+    for joint in ("head", "neck", "el", "er"):
+        x, y = SIT[joint]
+        pose[joint] = (round(cx + (x-cx)*math.cos(angle) - (y-cy)*math.sin(angle)),
+                       round(cy + (x-cx)*math.sin(angle) + (y-cy)*math.cos(angle)))
+    return pose
 
 
-def motion_pose(key, index, count):
-    t = index / (count - 1)
+def wave_pose(base, tile, right_hand):
+    if tile == 0:
+        return base
+    # Move a single arm instead of mirroring the seated body or cutting
+    # across its bent elbow. The elbow stays put during the wrist motion.
+    arm, sign = ("l", -1) if right_hand else ("r", 1)
+    cx, cy = base["head"]
+    lift = ((19, 50, 30, 65), (48, 37, 39, 60), (56, 18, 43, 48)) if base is SIT else (
+        (50, 82, 39, 67), (62, 56, 44, 62), (58, 26, 44, 52))
+    sweep = ((46, 1, 43, 39), (54, 2, 43, 39), (62, 5, 43, 39),
+             (54, 2, 43, 39), (46, 1, 43, 39))
+    dx, dy, ex, ey = (lift + sweep)[tile-1]
+    return {**base, "e"+arm: (cx + sign*ex, cy + ey), "h"+arm: (cx + sign*dx, cy + dy)}
+
+
+def motion_pose(key, tile):
+    # Tile order defines the drawings. Motion.keyframes separately sets
+    # their timestamps, including holds, reversals and the return stroke.
     base = SIT if key.startswith("sit_") else STAND
-    expression = "neutral"
     if key in ("stand2sit", "sit2stand"):
-        t = {0: 0, 15: 1/3, 24: 2/3, 39: 1}[index]
-    elif key in ("wave", "sit_wave", "sit_clap"):
-        t = {0: 0, 5: .15, 9: .26, 12: .40}[index]
-    elif key == "glasses":
-        t = {0: 0, 6: .1, 9: .24, 13: .4}[index]
-    elif key == "kiss":
-        t = {0: 0, 5: .13, 7: .26, 9: .35, 12: .51, 18: .59, 20: .69, 22: .73, 27: .88}[index]
-    elif key not in ("stretch", "jump", "sit_rock"):
-        t = {0: 0, 4: .12, 8: .25, 13: .40}[index]
-    if key in ("stand2sit", "sit2stand"):
+        t = tile / 3
         t = 1 - t if key == "sit2stand" else t
         braced = {**SIT, "hr": (181, 218), "er": (166, 183), "hl": (98, 200)}
         fold = {**SQUAT, "head": (128, 82), "fl": (97, 222), "fr": (130, 223),
                 "kl": (104, 184), "kr": (133, 184), "hl": (98, 177), "hr": (152, 179)}
         braced.update(head=(129, 97), fl=(86, 221), fr=(112, 224))
-        return pose_at([(0, STAND), (1/3, fold), (2/3, braced), (1, SIT)], t), expression
-    if key == "jump":
-        lift = {**STAND, "el": (87, 130), "er": (169, 130), "hl": (76, 112), "hr": (180, 112),
-                "kl": (106, 179), "kr": (149, 179), "fl": (115, 205), "fr": (141, 205)}
-        return pose_at([(0, STAND), (0.18, SQUAT), (0.44, shift(lift, 0, -34)), (0.60, shift(lift, 0, -24)),
-                        (0.80, SQUAT), (1, STAND)], t), "open" if 0.30 < t < 0.72 else expression
+        return pose_at([(0, STAND), (1/3, fold), (2/3, braced), (1, SIT)], t), "neutral"
+    if key == "sit_rock":
+        return rock_pose(tile), "neutral"
     if key in ("wave", "sit_wave"):
-        head_y = base["head"][1]
-        raised = {**base, "er": (168, head_y + 38), "hr": (172, head_y - 4)}
-        outer = {**raised, "hr": (190, head_y + 9)}
-        return pose_at([(0, base), (0.26, raised), (0.40, outer), (0.54, raised),
-                        (0.68, outer), (0.79, raised), (1, base)], t), expression
+        return wave_pose(base, tile, False), "neutral"
+    if key == "jump":
+        squat = {**SQUAT, "head": (128, 81), "neck": (128, 114), "hip": (128, 181),
+                 "hl": (78, 174), "hr": (178, 174), "fl": STAND["fl"], "fr": STAND["fr"]}
+        takeoff = {**STAND, "el": (91, 129), "er": (165, 129), "hl": (70, 115), "hr": (186, 115)}
+        apex = {"head": (128, 44), "neck": (128, 77), "hip": (128, 137),
+                "el": (80, 79), "er": (176, 79), "hl": (65, 43), "hr": (191, 43),
+                "kl": (103, 161), "kr": (153, 161), "fl": (113, 189), "fr": (143, 189)}
+        # Airborne motion starts after toe-off and decelerates at the apex.
+        t = (0, 1, 2, 3, 4, 5.4, 6.4, 7, 7)[tile]
+        return pose_at([(0, STAND), (2, squat), (4, takeoff), (7, apex)], t), "open" if tile > 4 else "neutral"
     if key == "stretch":
-        changed = {**base, "el": (88, 74), "er": (168, 74), "hl": (94, 25), "hr": (162, 25)}
-        midway = {**base, "el": (73, 127), "er": (183, 127), "hl": (65, 100), "hr": (191, 100)}
-        return pose_at([(0, base), (.21, midway), (.46, changed), (.60, changed), (1, base)], t), "blink" if t > .21 else expression
-    elif key == "cheer":
-        lifted = shift(base, 0, -5)
-        changed = {**lifted, "el": (83, 89), "er": (173, 89), "hl": (80, 56), "hr": (176, 56)}
-        expression = "open" if 0.25 < t < 0.78 else expression
-    elif key == "surprised":
+        midway = {**base, "el": (77, 122), "er": (179, 122), "hl": (61, 92), "hr": (195, 92)}
+        high = {**base, "el": (83, 81), "er": (173, 81), "hl": (80, 57), "hr": (176, 57)}
+        peak = {**base, "el": (88, 74), "er": (168, 74), "hl": (94, 25), "hr": (162, 25)}
+        return pose_at([(0, base), (3, midway), (5, high), (7, peak)], tile), "blink" if tile >= 4 else "neutral"
+    if key == "kiss":
+        touch = {**base, "er": (164, 119), "hr": (130, 86)}
+        release = {**touch, "hr": (145, 91)}
+        extend = {**base, "er": (162, 118), "hr": (183, 97)}
+        lower = {**base, "er": (166, 135), "hr": (179, 149)}
+        return pose_at([(0, base), (3, touch), (4, release), (6, extend),
+                        (7, extend), (8, lower)], tile), "pout" if 2 <= tile <= 5 else "neutral"
+    if key == "cheer":
+        waist = {**base, "hl": (99, 147), "hr": (157, 147)}
+        ears = {**base, "el": (79, 111), "er": (177, 111), "hl": (85, 78), "hr": (171, 78)}
+        raised = {**base, "el": (83, 89), "er": (173, 89), "hl": (80, 50), "hr": (176, 50)}
+        chest = {**base, "el": (87, 133), "er": (169, 133), "hl": (91, 110), "hr": (165, 110)}
+        return pose_at([(0, base), (1, waist), (3, chest), (5, ears), (7, raised)], tile), "open" if tile >= 4 else "neutral"
+    if key == "sit_clap":
+        apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (105, 154), "hr": (151, 154)}
+        touch = {**apart, "hl": (120, 154), "hr": (136, 154)}
+        return pose_at([(0, base), (2, apart), (3, touch)], tile), "neutral"
+    if key.endswith("glasses"):
+        x, y = base["head"]
+        raised = {**base, "er": (x+36, y+57), "hr": (x+29, y+39)}
+        approach = {**base, "er": (x+36, y+44), "hr": (x+17, y+24)}
+        touch = {**base, "er": (x+34, y+42), "hr": (x+4, y+11)}
+        return (base, raised, approach, touch)[tile], "neutral"
+
+    expression = "neutral"
+    if key == "surprised":
         changed = {**base, "el": (99, 118), "er": (157, 118), "hl": (104, 81), "hr": (152, 81)}
-        expression = "open" if t >= .35 else expression
-    elif key == "sit_clap":
-        apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (104, 153), "hr": (152, 153)}
-        touch = {**apart, "hl": (124, 153), "hr": (131, 153)}
-        return pose_at([(0, base), (0.26, apart), (0.40, touch), (0.54, apart),
-                        (0.68, touch), (0.79, apart), (1, base)], t), expression
+        expression = "open" if tile >= 2 else "neutral"
     elif key == "sit_chin":
-        changed = {**base, "head": (139, 119), "neck": (136, 146),
-                   "er": (148, 184), "hr": (153, 145)}
-    else:
-        return original_pose(key, base, t, expression)
-    return pose_at([(0, base), (0.39, changed), (0.64, changed), (1, base)], t), expression
-
-
-def original_pose(key, base, t, expression):
-    if key.endswith("nod") or key == "sit_doze":
-        delta = 9 if key.endswith("nod") else 17
-        changed = shift(base, 3, delta, ("head",))
-        if (key.endswith("nod") and 0.45 < t < 0.67) or (key == "sit_doze" and 0.24 < t < 0.80):
+        changed = {**base, "head": (134, 115), "neck": (133, 146),
+                   "er": (135, 184), "hr": (151, 142)}
+    elif key.endswith("nod") or key == "sit_doze":
+        delta = 8 if key == "sit_doze" else 6
+        x, y = base["head"]
+        changed = {**base, "head": (x, y+delta)}
+        if key == "sit_doze" and tile >= 2:
             expression = "blink"
     elif key.endswith("heart"):
         changed = {**base, "el": (102, base["neck"][1] + 39), "er": (154, base["neck"][1] + 39),
-                   "hl": (122, base["neck"][1] + 25), "hr": (135, base["neck"][1] + 25)}
-    elif key.endswith("glasses"):
-        changed = {**base, "er": (162, base["neck"][1] + 18), "hr": (133, base["head"][1] + 7)}
-    elif key == "kiss":
-        touch = {**base, "er": (164, 119), "hr": (130, 89)}
-        extend = {**base, "er": (162, 118), "hr": (183, 97)}
-        release = {**extend, "hr": (152, 92)}
-        return pose_at([(0, base), (.33, touch), (.45, touch), (.55, release),
-                        (.7, extend), (1, base)], t), "pout" if .24 < t < .64 else expression
+                   "hl": (120, base["neck"][1] + 25), "hr": (136, base["neck"][1] + 25)}
     elif key == "sit_pout":
-        changed = shift(base, 0, 3, ("head",))
-        expression = "pout" if 0.15 < t < 0.80 else expression
-    else:  # sit_rock
-        upper = ("head", "neck", "el", "er", "hl", "hr")
-        return shift(base, math.sin(t * 2 * math.pi) * 10, abs(math.sin(t * 2 * math.pi)) * 3, upper), expression
-    return pose_at([(0, base), (0.39, changed), (0.64, changed), (1, base)], t), expression
+        changed = base
+        expression = "pout" if tile >= 2 else "neutral"
+    else:
+        raise ValueError(f"Missing motion guide for {key}")
+    return pose_at([(0, base), (3, changed)], tile), expression
 
 
 def figure(pose, expression, head_radius=35):
@@ -154,12 +174,28 @@ def figure(pose, expression, head_radius=35):
         oval((x, y + 16), 4, 4 if expression == "pout" else 6, edge)
     else:
         draw.arc((x - 6, y + 12, x + 6, y + 19), 10, 170, fill=edge, width=2)
-    # A raised hand belongs in front of the face during the relevant poses.
-    for name in ("hl", "hr"):
-        px, py = pose[name]
+    # Keep the forearm connected to any hand in front of the face.
+    for side in ("l", "r"):
+        px, py = pose["h"+side]
         if abs(px - x) < 34 and py < y + 36:
+            segment([pose["e"+side], (px, py)], 12, limb)
             oval((px, py), 8, 8, face, edge)
     return out
+
+
+def mark_wave(frame, pose, tile, right_hand):
+    marker = ImageDraw.Draw(frame)
+    arm, sign = ("l", -1) if right_hand else ("r", 1)
+    x, y = pose["h"+arm]
+    ink = "#ab6035"
+    marker.line((pose["e"+arm], (x, y)), fill=ink, width=9)
+    marker.ellipse((x-6, y-6, x+6, y+6), fill=ink)
+    if tile >= 3:
+        tilt = sign * (3 - 3*abs(tile - 6)) if tile >= 4 else 3*sign
+        for offset, length in ((-5, 9), (-2, 12), (1, 13), (4, 10)):
+            dx = sign * offset
+            marker.line((x+dx, y, x+dx+tilt, y-length), fill=ink, width=2)
+        marker.line((x-sign*3, y, x-sign*9, y-5), fill=ink, width=3)
 
 
 def main():
@@ -185,31 +221,21 @@ def main():
             geometry[motion.key] = [box]
             pair.save(assets / f"{motion.key}-1.jpg", quality=89, subsampling=0, optimize=True)
             continue
-        indices = motion.keyframes or tuple(range(motion.count))
-        columns = math.isqrt(len(indices))
+        columns = math.isqrt(len(motion.keyframes))
+        assert columns**2 == len(motion.keyframes)
         atlas = Image.new("RGB", (CELL * columns, CELL * columns), "#ff00ff")
         wave = motion.key in ("wave", "sit_wave")
         right_hand = atlas.copy() if wave else None
-        for tile, index in enumerate(indices):
-            pose, expression = motion_pose(motion.key, index, motion.count)
+        for tile in range(len(motion.keyframes)):
+            pose, expression = motion_pose(motion.key, tile)
             frame = figure(pose, expression)
             origin = (tile % columns * CELL, tile // columns * CELL)
             if wave:
-                marker = ImageDraw.Draw(frame)
-                marker.line((pose["er"], pose["hr"]), fill="#ab6035", width=9)
-                x, y = pose["hr"]
-                marker.ellipse((x-6, y-6, x+6, y+6), fill="#ab6035")
-                if tile >= 2:
-                    tilt = 3 if tile == 3 else -2
-                    for offset, length in ((-5, 9), (-2, 12), (1, 13), (4, 10)):
-                        marker.line((x+offset, y, x+offset+tilt, y-length), fill="#ab6035", width=2)
-                    marker.line((x-3, y, x-9, y-5), fill="#ab6035", width=3)
-                mirrored = ImageOps.mirror(frame)
-                if motion.key == "sit_wave":
-                    # Mirror the raised arm, keeping knees and feet on the reference side.
-                    lower = int(pose["neck"][1] + 28)
-                    mirrored.paste(frame.crop((0, lower, CELL, CELL)), (0, lower))
-                right_hand.paste(mirrored, origin, mirrored)
+                mark_wave(frame, pose, tile, False)
+                alternate = wave_pose(SIT if motion.key == "sit_wave" else STAND, tile, True)
+                right_frame = figure(alternate, expression)
+                mark_wave(right_frame, alternate, tile, True)
+                right_hand.paste(right_frame, origin, right_frame)
             geometry[motion.key].append(frame.getbbox())
             atlas.paste(frame, origin, frame)
         atlas.save(assets / f"{motion.key}-1.jpg", quality=89, subsampling=0, optimize=True)

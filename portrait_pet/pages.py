@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QHeaderView, QSizePolicy,
 
 from .catalog import ASSETS, INTERVAL_LIMITS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE, SCALE_RANGE, generation_order, percent_value
 from .player import FramePlayer
-from .store import read_json
 from .tray import pet_tray_icon
 from .widgets import Artboard, GenerationButton, PercentSlider, button, card, combo, draw_spinner, horizontal, label, textarea
 
@@ -606,15 +605,19 @@ class MotionPage(QWidget):
 
     def choose_version(self):
         if version := self.actions.currentData():
-            self.studio.project.select_motion(self.key, version, self.sprite)
-            paths = self.studio.project.motion_paths(self.key, self.sprite)
-            if paths:
-                self.note.setPlainText(read_json(paths[0].parent / "generation.json").get("note", ""))
+            project, sprite = self.studio.project, self.sprite
+            paths = project.motion_paths(self.key, sprite, version=version)
+            if not paths:
+                self.refresh_versions()
+                self.studio.status("所选版本的动作帧不完整，已保留原版本。", True)
+                return
+            project.select_motion(self.key, version, sprite)
+            self.note.setPlainText(project.motion_notes().get(self.key, ""))
             self.load_frames(paths)
-            self.counts[self.key] = len(paths) or MOTION_BY_KEY[self.key].count
+            self.counts[self.key] = len(paths)
             with QSignalBlocker(self.tree):
-                self.update_row(self.key, self.sprite)
-            if self.studio.pet.project is self.studio.project and self.studio.pet.sprite == self.sprite:
+                self.update_row(self.key, sprite)
+            if self.studio.pet.project is project and self.studio.pet.sprite == sprite:
                 self.studio.pet.refresh_assets()
 
     def load_frames(self, frames):

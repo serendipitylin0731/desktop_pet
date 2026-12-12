@@ -12,7 +12,7 @@ from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
 from .outfit_frames import OutfitSweep, ribbon_guide
 from .prompts import motion_prompt, portrait_prompt, transform_prompt
-from .review import inspect_art, motion_criteria
+from .review import inspect_art, motion_criteria, validate_motion
 from .seedream import GenerationError, data_uri, generate
 from .store import ORIGINAL_OUTFIT, write_json
 
@@ -144,18 +144,17 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
                 normalized.append(material(tile, height, baseline))
             if motion.is_idle:
                 frames = idle_frames(normalized[0], normalized[1], motion)
-            elif motion.keyframes:
+            else:
                 from .motion_frames import key_pose_frames
                 progress(f"{motion.label} · 正在对齐固定部位并补齐中间帧")
                 with Image.open(start) as a, Image.open(end) as b:
                     frames = key_pose_frames(motion, normalized, a.convert("RGBA"), b.convert("RGBA"), right_hand)
-            else:
-                frames = normalized
             frames = list(frames)
-            if not motion.is_idle:
+            if frames and not motion.is_idle:
                 for index, anchor in ((0, start), (-1, end)):
                     with Image.open(anchor) as image:
                         frames[index] = image.convert("RGBA")
+            validate_motion(motion, frames)
             return frames
 
         criteria = "图1规定角色和穿着，其后是姿态参考，仅参照姿态。分镜要求：" + motion_criteria(motion)

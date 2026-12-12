@@ -3,8 +3,9 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 FRAME_MS = 90
-GESTURE_COUNT = 32
-GESTURE_FRAME_MS = 45
+GESTURE_COUNT = 16
+GESTURE_FRAME_MS = FRAME_MS
+LEGACY_GESTURE_COUNT = 32
 POSTURE_FRAME_MS = 40
 POSTURE_COUNT = 40
 IDLE_FRAME_MS = 160
@@ -68,17 +69,16 @@ class Motion:
             return (0, 15, 24, self.count - 1)
         if self.is_idle:
             return ()
-        if self.key in ("wave", "sit_wave", "sit_clap"):
-            return (0, 5, 9, 12)
-        if self.key in ("stretch", "jump"):
-            return (0, 2, 4, 6, 8, 10, 12, 14, 15)
+        if self.key in ("stretch", "jump", "cheer", "wave", "sit_wave"):
+            # Direct drawings for large arm travel, including the wrist turn.
+            return tuple(range(9))
         if self.key == "kiss":
-            return (0, 5, 7, 9, 12, 18, 20, 22, 27)
+            return (0, 2, 3, 4, 6, 9, 10, 11, 13)
         if self.key == "sit_rock":
-            return (0, 8, 16, 23)
+            return (0, 4, 8, 11)
         if self.key == "glasses":
-            return (0, 6, 9, 13)
-        return (0, 4, 8, 13)
+            return (0, 3, 5, 7)
+        return (0, 2, 4, 6)
 
     @property
     def frame_ms(self):
@@ -86,14 +86,18 @@ class Motion:
             return IDLE_FRAME_MS
         if self.is_transition:
             return POSTURE_FRAME_MS
-        if self.key == "sit_doze":
-            return 80
-        if self.key in ("stretch", "sit_rock"):
-            return 60
         return GESTURE_FRAME_MS
 
     def interval_for(self, count):
-        return FRAME_MS if count == 16 else self.frame_ms
+        # Retain the original speed when browsing pre-1.2.6 transitions
+        # or the denser gestures saved by 1.2.6.
+        if count == 16:
+            return FRAME_MS
+        if count == LEGACY_GESTURE_COUNT and not self.is_idle and not self.is_transition:
+            if self.key == "sit_doze":
+                return 80
+            return 60 if self.key in ("stretch", "sit_rock") else 45
+        return self.frame_ms
 
 
 MOTIONS = (
@@ -133,8 +137,8 @@ MOTIONS = (
            "托膝的一侧固定，另一只手沿短弧靠近镜框，轻推后放回。"),
     Motion("sit_doze", "打瞌睡", "坐姿动作", GESTURE_COUNT, "抱膝坐着，眼皮慢慢合上，头向下点，短暂睡着后苏醒。",
            "眼皮渐合，头随困意小幅垂下，抬头和睁眼分两拍完成。"),
-    Motion("sit_rock", "抱膝摇晃", "坐姿动作", GESTURE_COUNT, "抱紧双膝，上身左右轻摆，最后回正。",
-           "以臀部为支点轻摆，头肩同行，摆到两侧端点时自然减速。"),
+    Motion("sit_rock", "抱膝摇晃", "坐姿动作", GESTURE_COUNT, "抱紧双膝，头颈、肩背和上身一起轻摆，最后回正。",
+           "以坐骨为支点，向左微倾、过中线、向右微倾再回正。手掌贴膝，臀部与双脚不动。"),
     Motion("sit_wave", "招手", "坐姿动作", GESTURE_COUNT, "一手搭在膝盖上，另一手抬起挥动两次，最后回到抱膝姿势。",
            "坐稳并保持肩膀平稳，抬手后仅用腕部左右轻摆，再缓缓放回。"),
     Motion("sit_clap", "鼓掌", "坐姿动作", GESTURE_COUNT, "保持坐姿，双手在胸前合拢又分开两次，随后放回膝盖。",

@@ -304,7 +304,8 @@ class StudioTest(unittest.TestCase):
             ui.submit_motions(["jump"], batch=True)
             make.assert_not_called()
         self.assertEqual(jump.data(0, Qt.AccessibleDescriptionRole), "已生成")
-        self.assertEqual(page.player.timeline.count(), 32)
+        self.assertEqual(page.player.timeline.count(), 16)
+        self.assertEqual(page.player.timer.interval(), 90)
         page.player.next.click()
         self.assertEqual(page.player.timeline.currentRow(), 1)
         page.player.play.click()
@@ -314,7 +315,7 @@ class StudioTest(unittest.TestCase):
         QTimer.singleShot(2500, playback, playback.quit)
         playback.exec()
         self.assertEqual(page.player.timeline.currentRow(), 1)
-        for _ in range(31):
+        for _ in range(15):
             page.player.tick()
         self.assertEqual(page.player.timeline.currentRow(), 0)
         self.assertFalse(page.player.timer.isActive())
@@ -340,7 +341,7 @@ class StudioTest(unittest.TestCase):
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "action")
         self.assertEqual(page.player.timer.interval(), self.pet.frame_timer.interval())
-        for _ in range(32):
+        for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.mode, "idle")
         self.pet.play_action("jump")
@@ -348,7 +349,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.pet.mode, "idle")
         self.assertFalse(self.pet.actions())
         self.assertFalse(Library(self.base).lookup(p.id).playback_enabled(p.approved, "jump"))
-        self.assertEqual(len(page.player.frames), 32)
+        self.assertEqual(len(page.player.frames), 16)
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "idle")
         page.play_buttons["jump"].click()
@@ -789,11 +790,12 @@ class StudioTest(unittest.TestCase):
         motion = ui.motion_page
         motion.tree.setCurrentItem(motion.items["wave"])
         motion.items["idle_stand"].setCheckState(0, Qt.Checked)
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), idle_pair_fixture(), pose_grid_fixture(), pose_grid_fixture()]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), idle_pair_fixture(),
+                                                                   pose_grid_fixture(3), pose_grid_fixture(3)]):
             motion.submit.click()
             self.wait_job()
-        self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 32)
-        self.assertEqual(len(a.motion_paths("wave", a.approved)), 32)
+        self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
+        self.assertEqual(len(a.motion_paths("wave", a.approved)), 16)
 
         ui.show_home()
         self.app.processEvents()
@@ -808,7 +810,7 @@ class StudioTest(unittest.TestCase):
         for _ in frames:
             ui.pet.advance()
         self.assertEqual(ui.pet.sprite, outfit.sprite)
-        self.assertEqual(len(ui.pet.paths["wave"]), 32)
+        self.assertEqual(len(ui.pet.paths["wave"]), 16)
         ui.pet.set_scale(150)
         b = self.add_pet("阿森")
         ui.set_stage(2)
@@ -895,7 +897,7 @@ class StudioTest(unittest.TestCase):
         pet.play_action("jump")
         pet.random_outfit()
         self.assertEqual(pet.outfit_id, ORIGINAL_OUTFIT)
-        for _ in range(32):
+        for _ in range(16):
             pet.advance()
         self.assertEqual(pet.outfit_id, other)
         self.assertFalse(page.intervals["posture"].isEnabled())
@@ -924,6 +926,78 @@ class StudioTest(unittest.TestCase):
         pet.stop()
         self.assertFalse(any(timer.isActive() for timer in pet.timers.values()))
 
+    def test_missing_frame_count_does_not_truncate_longer_versions(self):
+        p = self.add_pet()
+        sprite, version = uuid4().hex, uuid4().hex
+        for key, count, interval in (("wave", 32, 45), ("sit2stand", 40, 40)):
+            folder = p.assets_for(sprite, key) / version
+            folder.mkdir(parents=True)
+            write_json(folder / "generation.json", {})
+            p.select_motion(key, version, sprite)
+            for i in range(1, count + 1):
+                (folder / f"f{i:02}.png").touch()
+            self.assertEqual(len(p.motion_paths(key, sprite)), count)
+            (folder / f"f{count:02}.png").unlink()
+            self.assertFalse(p.motion_paths(key, sprite))
+            for i in range(17, count):
+                (folder / f"f{i:02}.png").unlink()
+            self.assertEqual(len(p.motion_paths(key, sprite)), 16)
+            write_json(folder / "generation.json", {"frame_ms": interval})
+            self.assertFalse(p.motion_paths(key, sprite))
+
+    def test_switch_legacy_gesture_timing_in_preview_and_on_desktop(self):
+        p, ui, pet = self.add_pet(), self.ui, self.pet
+        sprite = uuid4().hex
+        portrait = p.portrait(sprite)
+        portrait.parent.mkdir(parents=True)
+        png = render_fixture()
+        portrait.write_bytes(png)
+        p.data.update(approved=sprite, portraits=[sprite])
+        p.save()
+
+        def clip(key, count, *, missing_last=False):
+            folder = p.assets_for(sprite, key) / uuid4().hex
+            folder.mkdir(parents=True)
+            for i in range(1, count + 1 - int(missing_last)):
+                (folder / f"f{i:02}.png").write_bytes(png)
+            write_json(folder / "generation.json", {"count": count, "note": f"{key} {count}"})
+            return folder.name
+
+        p.select_motion("idle_sit", clip("idle_sit", 48))
+        timings = {"wave": 45, "stretch": 60, "sit_doze": 80, "sit_rock": 60}
+        versions = {key: {count: clip(key, count) for count in (32, 16)} for key in timings}
+        for key in timings:
+            p.select_motion(key, versions[key][16])
+        partial = clip("sit_rock", 32, missing_last=True)
+        ui.set_stage(1)
+        page = ui.motion_page
+        self.assertTrue(pet.start(p))
+        for key, old_interval in timings.items():
+            if key.startswith("sit_") and pet.state == "stand":
+                pet.switch_posture()
+            page.tree.setCurrentItem(page.items[key])
+            for count, interval in ((32, old_interval), (16, 90)):
+                version = versions[key][count]
+                page.actions.setCurrentIndex(page.actions.findData(version))
+                self.assertEqual(page.player.timeline.count(), count)
+                self.assertEqual(page.player.timer.interval(), interval)
+                self.assertIn(f"{count} 帧", page.motion_badge.text())
+                self.assertTrue(page.items[key].text(0).endswith(str(count)))
+                self.assertEqual(page.note.toPlainText(), f"{key} {count}")
+                pet.play_action(key)
+                self.assertEqual(pet.current, key)
+                self.assertEqual(pet.frame_timer.interval(), interval)
+                self.assertEqual(len(pet.playing_frames), count)
+                for _ in range(count):
+                    pet.advance()
+                self.assertEqual(pet.mode, "idle")
+
+        page.actions.setCurrentIndex(page.actions.findData(partial))
+        self.assertIn("不完整", ui.status_text.text())
+        self.assertEqual(page.actions.currentData(), versions["sit_rock"][16])
+        self.assertEqual(len(pet.paths["sit_rock"]), 16)
+        self.assertEqual(len(Library(self.base).lookup(p.id).motion_paths("sit_rock")), 16)
+
     def test_sitting_and_queued_posture_transition(self):
         p, ui = self.add_pet(), self.ui
         path = self.base / "source.png"
@@ -944,29 +1018,22 @@ class StudioTest(unittest.TestCase):
             page.submit.click()
             self.wait_job()
         clip = p.motion_paths("jump")[0].parent
-        for key in ("idle_sit", "stand2sit", "sit2stand"):
+        for key, count in (("idle_sit", 48), ("stand2sit", 40), ("sit2stand", 16)):
             path = p.assets_for(p.approved, key) / clip.name
             path.parent.mkdir(parents=True)
             shutil.copytree(clip, path)
-            if key != "idle_sit":
-                count = 40 if key == "stand2sit" else 16
-                write_json(path / "generation.json", {"count": count})
-                for index in range(33, count + 1):
-                    shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
-                for index in range(count + 1, 33):
-                    (path / f"f{index:02}.png").unlink()
-            else:
-                for index in range(33, 49):
-                    shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
+            write_json(path / "generation.json", {"count": count})
+            for index in range(17, count + 1):
+                shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
             p.select_motion(key, clip.name)
         self.assertTrue(self.pet.start(p))
         self.assertEqual(self.pet.frame_timer.interval(), IDLE_FRAME_MS)
-        self.assertEqual(page.player.timer.interval(), 45)
+        self.assertEqual(page.player.timer.interval(), FRAME_MS)
         self.pet.play_action("jump")
-        self.assertEqual(self.pet.frame_timer.interval(), 45)
+        self.assertEqual(self.pet.frame_timer.interval(), FRAME_MS)
         self.pet.auto_switch()
         self.assertTrue(self.pet.pending)
-        for _ in range(32):
+        for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.current, "stand2sit")
         self.assertEqual(self.pet.frame_timer.interval(), 40)
