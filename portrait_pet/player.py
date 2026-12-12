@@ -38,7 +38,6 @@ class FramePlayer(QWidget):
         self.zoom.setVisible(bool(zoom_title))
         self.previous.setToolTip("← 或小键盘 4，长按按原速后退")
         self.next.setToolTip("→ 或小键盘 6，长按按原速前进")
-        self.play.setToolTip("从第一帧播放一轮，然后回到第一帧")
         controls = horizontal(self.play, self.previous, self.next, self.status, None, self.zoom)
         if selection is not None:
             controls.addWidget(selection)
@@ -63,11 +62,13 @@ class FramePlayer(QWidget):
         self.set_frames([])
         QApplication.instance().installEventFilter(self)
 
-    def set_frames(self, frames):
+    def set_frames(self, frames, *, round_trip=False):
+        self.round_trip = round_trip and len(frames) > 1
+        self.play.setToolTip("按桌面速度往返预览，平滑回到第一帧" if self.round_trip else "从第一帧播放一轮，然后回到第一帧")
         self.pause()
         if self.enlarged:
             self.enlarged.timer.setInterval(self.timer.interval())
-            self.enlarged.set_frames(frames)
+            self.enlarged.set_frames(frames, round_trip=self.round_trip)
         if frames and frames == self.frames:
             with QSignalBlocker(self.timeline):
                 self.timeline.setCurrentRow(0)
@@ -173,6 +174,8 @@ class FramePlayer(QWidget):
         self.play.setText("播放")
 
     def tick(self):
+        if self.round_trip and self.held_key is None and self.timeline.currentRow() == len(self.frames) - 1:
+            self.direction = -1
         index = (self.timeline.currentRow() + self.direction) % len(self.frames)
         self.show_frame(index)
         if self.held_key is None and index == 0:
@@ -223,7 +226,7 @@ class FramePlayer(QWidget):
         dialog.resize(min(980, screen.width()), min(900, screen.height()))
         self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval())
         dialog.body.addWidget(large)
-        large.set_frames(self.frames)
+        large.set_frames(self.frames, round_trip=self.round_trip)
         large.show_frame(self.timeline.currentRow())
         try:
             dialog.exec()

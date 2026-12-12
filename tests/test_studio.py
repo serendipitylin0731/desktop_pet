@@ -31,8 +31,9 @@ class StudioTest(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
-        reviewer = patch("portrait_pet.workflow.inspect_art", return_value=[])
-        self.review = reviewer.start()
+        # Mock.call_args_list would retain every full-resolution animation.
+        reviewer = patch("portrait_pet.workflow.inspect_art", new=lambda *_: [])
+        reviewer.start()
         self.addCleanup(reviewer.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -51,7 +52,22 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
         for widget in (self.ui, self.pet):
             widget.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
+
+    def test_worker_signals_memory_failure_and_finishes(self):
+        from portrait_pet.worker import Worker
+
+        def fail(*_):
+            raise MemoryError
+
+        events = []
+        worker = Worker(fail)
+        worker.failed.connect(events.append)
+        worker.finished.connect(lambda: events.append("finished"))
+        worker.run()
+        self.assertIn("内存不足", events[0])
+        self.assertEqual(events[1:], ["finished"])
 
     def add_pet(self, name="云朵"):
         self.ui.show_home()
@@ -271,7 +287,7 @@ class StudioTest(unittest.TestCase):
         QTest.keyClick(page.tree, Qt.Key_Space)
         nod.setCheckState(0, Qt.Checked)
         self.assertEqual(page.selected_keys(), ["idle_stand", "jump", "nod"])
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4), RuntimeError("模拟失败")]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture(3), RuntimeError("模拟失败")]):
             page.batch.click()
             self.wait_job()
         self.assertEqual(page.selected_keys(), ["nod"])
@@ -288,7 +304,7 @@ class StudioTest(unittest.TestCase):
             ui.submit_motions(["jump"], batch=True)
             make.assert_not_called()
         self.assertEqual(jump.data(0, Qt.AccessibleDescriptionRole), "已生成")
-        self.assertEqual(page.player.timeline.count(), 16)
+        self.assertEqual(page.player.timeline.count(), 32)
         page.player.next.click()
         self.assertEqual(page.player.timeline.currentRow(), 1)
         page.player.play.click()
@@ -298,7 +314,7 @@ class StudioTest(unittest.TestCase):
         QTimer.singleShot(2500, playback, playback.quit)
         playback.exec()
         self.assertEqual(page.player.timeline.currentRow(), 1)
-        for _ in range(15):
+        for _ in range(31):
             page.player.tick()
         self.assertEqual(page.player.timeline.currentRow(), 0)
         self.assertFalse(page.player.timer.isActive())
@@ -324,7 +340,7 @@ class StudioTest(unittest.TestCase):
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "action")
         self.assertEqual(page.player.timer.interval(), self.pet.frame_timer.interval())
-        for _ in range(16):
+        for _ in range(32):
             self.pet.advance()
         self.assertEqual(self.pet.mode, "idle")
         self.pet.play_action("jump")
@@ -332,7 +348,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.pet.mode, "idle")
         self.assertFalse(self.pet.actions())
         self.assertFalse(Library(self.base).lookup(p.id).playback_enabled(p.approved, "jump"))
-        self.assertEqual(len(page.player.frames), 16)
+        self.assertEqual(len(page.player.frames), 32)
         self.pet.play_action("jump")
         self.assertEqual(self.pet.mode, "idle")
         page.play_buttons["jump"].click()
@@ -554,7 +570,7 @@ class StudioTest(unittest.TestCase):
         motion = ui.motion_page
         motion.tree.setCurrentItem(motion.items["jump"])
         motion.items["idle_stand"].setCheckState(0, Qt.Checked)
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture(3)]):
             motion.submit.click()
             self.wait_job()
         old = {k: p.motion_paths(k)[0] for k in ("idle_stand", "jump")}
@@ -602,7 +618,7 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(p.motion_paths("idle_stand", new))
         self.assertFalse(p.motion_paths("jump", new))
         self.assertEqual(panel.sync.text(), "同步动作（1）")
-        with patch("portrait_pet.workflow.generate", return_value=render_fixture(4)) as api:
+        with patch("portrait_pet.workflow.generate", return_value=pose_grid_fixture(3)) as api:
             panel.sync.click()
             self.wait_job()
             self.assertEqual(api.call_count, 1)
@@ -776,8 +792,8 @@ class StudioTest(unittest.TestCase):
         with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), idle_pair_fixture(), pose_grid_fixture(), pose_grid_fixture()]):
             motion.submit.click()
             self.wait_job()
-        self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
-        self.assertEqual(len(a.motion_paths("wave", a.approved)), 16)
+        self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 32)
+        self.assertEqual(len(a.motion_paths("wave", a.approved)), 32)
 
         ui.show_home()
         self.app.processEvents()
@@ -792,7 +808,7 @@ class StudioTest(unittest.TestCase):
         for _ in frames:
             ui.pet.advance()
         self.assertEqual(ui.pet.sprite, outfit.sprite)
-        self.assertEqual(len(ui.pet.paths["wave"]), 16)
+        self.assertEqual(len(ui.pet.paths["wave"]), 32)
         ui.pet.set_scale(150)
         b = self.add_pet("阿森")
         ui.set_stage(2)
@@ -879,7 +895,7 @@ class StudioTest(unittest.TestCase):
         pet.play_action("jump")
         pet.random_outfit()
         self.assertEqual(pet.outfit_id, ORIGINAL_OUTFIT)
-        for _ in range(16):
+        for _ in range(32):
             pet.advance()
         self.assertEqual(pet.outfit_id, other)
         self.assertFalse(page.intervals["posture"].isEnabled())
@@ -924,7 +940,7 @@ class StudioTest(unittest.TestCase):
         page.items["stand2sit"].setCheckState(0, Qt.Checked)
         page.items["idle_sit"].setCheckState(0, Qt.Unchecked)
         self.assertEqual(page.selected_keys(), ["idle_stand"])
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), render_fixture(4)]):
+        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture(3)]):
             page.submit.click()
             self.wait_job()
         clip = p.motion_paths("jump")[0].parent
@@ -932,21 +948,36 @@ class StudioTest(unittest.TestCase):
             path = p.assets_for(p.approved, key) / clip.name
             path.parent.mkdir(parents=True)
             shutil.copytree(clip, path)
-            if key == "idle_sit":
-                for index in range(17, 49):
+            if key != "idle_sit":
+                count = 40 if key == "stand2sit" else 16
+                write_json(path / "generation.json", {"count": count})
+                for index in range(33, count + 1):
+                    shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
+                for index in range(count + 1, 33):
+                    (path / f"f{index:02}.png").unlink()
+            else:
+                for index in range(33, 49):
                     shutil.copyfile(path / "f01.png", path / f"f{index:02}.png")
             p.select_motion(key, clip.name)
         self.assertTrue(self.pet.start(p))
         self.assertEqual(self.pet.frame_timer.interval(), IDLE_FRAME_MS)
-        self.assertEqual(page.player.timer.interval(), FRAME_MS)
+        self.assertEqual(page.player.timer.interval(), 45)
         self.pet.play_action("jump")
-        self.assertEqual(self.pet.frame_timer.interval(), FRAME_MS)
+        self.assertEqual(self.pet.frame_timer.interval(), 45)
         self.pet.auto_switch()
         self.assertTrue(self.pet.pending)
-        for _ in range(16):
+        for _ in range(32):
             self.pet.advance()
         self.assertEqual(self.pet.current, "stand2sit")
-        for _ in range(16):
+        self.assertEqual(self.pet.frame_timer.interval(), 40)
+        page.tree.setCurrentItem(page.items["stand2sit"])
+        self.assertEqual(page.player.timer.interval(), 40)
+        page.player.toggle_play()
+        for i in [*range(1, 40), *range(38, -1, -1)]:
+            page.player.tick()
+            self.assertEqual(page.player.timeline.currentRow(), i)
+        self.assertFalse(page.player.timer.isActive())
+        for _ in range(40):
             self.pet.advance()
         self.assertEqual(self.pet.current, "idle_sit")
         page.tree.setCurrentItem(page.items["idle_sit"])

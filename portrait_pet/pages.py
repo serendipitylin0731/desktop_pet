@@ -251,6 +251,7 @@ class MotionPage(QWidget):
         self.drafts = {}
         self.key = None
         self.coverage = {}
+        self.counts = {}
         self.missing = set()
         self.stale = set()
         self.candidate_missing = set()
@@ -448,7 +449,9 @@ class MotionPage(QWidget):
     def refresh_catalog(self):
         p, busy = self.studio.project, self.studio.busy
         sprite = self.sprite
-        self.coverage = p.motion_coverage()
+        self.counts = p.motion_counts(sprite) if sprite else {}
+        self.coverage = {o.sprite: set(self.counts) if o.sprite == sprite else p.completed_motions(o.sprite)
+                         for o in p.outfits() if o.sprite}
         self.generated = set.intersection(*self.coverage.values()) if self.coverage else set()
         outfit_id = self.studio.wardrobe_page.selected_id()
         notes = p.motion_notes()
@@ -473,7 +476,7 @@ class MotionPage(QWidget):
         done = key in self.generated
         item = self.items[key]
         motion = MOTION_BY_KEY[key]
-        caption = f"{motion.label}  ·  {motion.count}"
+        caption = f"{motion.label}  ·  {self.counts.get(key, motion.count)}"
         if key in self.stale:
             caption += " · 需重新同步"
         elif key in self.missing:
@@ -608,13 +611,17 @@ class MotionPage(QWidget):
             if paths:
                 self.note.setPlainText(read_json(paths[0].parent / "generation.json").get("note", ""))
             self.load_frames(paths)
+            self.counts[self.key] = len(paths) or MOTION_BY_KEY[self.key].count
+            with QSignalBlocker(self.tree):
+                self.update_row(self.key, self.sprite)
             if self.studio.pet.project is self.studio.project and self.studio.pet.sprite == self.sprite:
                 self.studio.pet.refresh_assets()
 
     def load_frames(self, frames):
         motion = MOTION_BY_KEY[self.key]
-        self.player.timer.setInterval(motion.frame_ms)
-        self.player.set_frames(self.studio.project.playback_frames(self.key, self.sprite, frames))
+        self.player.timer.setInterval(motion.interval_for(len(frames)))
+        self.player.set_frames(self.studio.project.playback_frames(self.key, self.sprite, frames),
+                               round_trip=motion.is_transition)
         self.update_badge()
 
     def update_badge(self):

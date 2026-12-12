@@ -171,7 +171,7 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
                 save_png(frame, path)
         if cancelled.is_set():
             raise Stopped("已停止余下生成。")
-        info = {"note": note, "model": provider.model, "count": motion.count, "review": review}
+        info = {"note": note, "model": provider.model, "count": motion.count, "frame_ms": motion.frame_ms, "review": review}
         if motion.key == "idle_sit":
             info["pose_standard"] = "side-left"
         write_json(work / "generation.json", info)

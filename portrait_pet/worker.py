@@ -18,6 +18,8 @@ class Worker(QObject):
     def run(self):
         try:
             self.succeeded.emit(self.job(self.progress.emit, self.cancelled))
+        except MemoryError:
+            self.failed.emit("可用内存不足，当前任务已停止。请释放内存后重试。")
         except (RuntimeError, OSError, ValueError) as error:
             self.failed.emit(str(error))
         finally:

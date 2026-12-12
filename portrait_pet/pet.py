@@ -277,7 +277,7 @@ class DesktopPet(QWidget):
     def set_sequence(self, key, mode):
         self.current, self.mode, self.frame = key, mode, 0
         self.playing_frames = self.paths[key]
-        self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].frame_ms)
+        self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].interval_for(len(self.playing_frames)))
         self.update()
 
     def auto_switch(self):

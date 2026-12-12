@@ -45,9 +45,22 @@ def motion_pose(key, index, count):
     base = SIT if key.startswith("sit_") else STAND
     expression = "neutral"
     if key in ("stand2sit", "sit2stand"):
+        t = {0: 0, 15: 1/3, 24: 2/3, 39: 1}[index]
+    elif key in ("wave", "sit_wave", "sit_clap"):
+        t = {0: 0, 5: .15, 9: .26, 12: .40}[index]
+    elif key == "glasses":
+        t = {0: 0, 6: .1, 9: .24, 13: .4}[index]
+    elif key == "kiss":
+        t = {0: 0, 5: .13, 7: .26, 9: .35, 12: .51, 18: .59, 20: .69, 22: .73, 27: .88}[index]
+    elif key not in ("stretch", "jump", "sit_rock"):
+        t = {0: 0, 4: .12, 8: .25, 13: .40}[index]
+    if key in ("stand2sit", "sit2stand"):
         t = 1 - t if key == "sit2stand" else t
         braced = {**SIT, "hr": (181, 218), "er": (166, 183), "hl": (98, 200)}
-        return pose_at([(0, STAND), (0.38, SQUAT), (0.72, braced), (1, SIT)], t), expression
+        fold = {**SQUAT, "head": (128, 82), "fl": (97, 222), "fr": (130, 223),
+                "kl": (104, 184), "kr": (133, 184), "hl": (98, 177), "hr": (152, 179)}
+        braced.update(head=(129, 97), fl=(86, 221), fr=(112, 224))
+        return pose_at([(0, STAND), (1/3, fold), (2/3, braced), (1, SIT)], t), expression
     if key == "jump":
         lift = {**STAND, "el": (87, 130), "er": (169, 130), "hl": (76, 112), "hr": (180, 112),
                 "kl": (106, 179), "kr": (149, 179), "fl": (115, 205), "fr": (141, 205)}
@@ -87,7 +100,7 @@ def original_pose(key, base, t, expression):
     if key.endswith("nod") or key == "sit_doze":
         delta = 9 if key.endswith("nod") else 17
         changed = shift(base, 3, delta, ("head",))
-        if (key.endswith("nod") and 0.35 < t < 0.67) or (key == "sit_doze" and 0.24 < t < 0.80):
+        if (key.endswith("nod") and 0.45 < t < 0.67) or (key == "sit_doze" and 0.24 < t < 0.80):
             expression = "blink"
     elif key.endswith("heart"):
         changed = {**base, "el": (102, base["neck"][1] + 39), "er": (154, base["neck"][1] + 39),
@@ -97,13 +110,15 @@ def original_pose(key, base, t, expression):
     elif key == "kiss":
         touch = {**base, "er": (164, 119), "hr": (130, 89)}
         extend = {**base, "er": (162, 118), "hr": (183, 97)}
-        return pose_at([(0, base), (0.35, touch), (0.63, extend), (1, base)], t), "pout" if 0.24 < t < 0.72 else expression
+        release = {**extend, "hr": (152, 92)}
+        return pose_at([(0, base), (.33, touch), (.45, touch), (.55, release),
+                        (.7, extend), (1, base)], t), "pout" if .24 < t < .64 else expression
     elif key == "sit_pout":
         changed = shift(base, 0, 3, ("head",))
-        expression = "pout" if 0.22 < t < 0.80 else expression
+        expression = "pout" if 0.15 < t < 0.80 else expression
     else:  # sit_rock
         upper = ("head", "neck", "el", "er", "hl", "hr")
-        return shift(base, math.sin(t * 4 * math.pi) * 10, abs(math.sin(t * 4 * math.pi)) * 3, upper), expression
+        return shift(base, math.sin(t * 2 * math.pi) * 10, abs(math.sin(t * 2 * math.pi)) * 3, upper), expression
     return pose_at([(0, base), (0.39, changed), (0.64, changed), (1, base)], t), expression
 
 

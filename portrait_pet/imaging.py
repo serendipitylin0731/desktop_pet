@@ -168,7 +168,17 @@ def grid_edges(occupancy, divisions):
         radius = round(step * 0.14)
         at = np.arange(expected - radius, expected + radius + 1)
         score = occupancy[at] * 30 + np.abs(at - expected) / step
-        edges.append(int(at[np.argmin(score)]))
+        # Center cuts in the gutter. A grid line one pixel above a raised
+        # hand can otherwise fail the clearance check despite ample space.
+        cut = int(at[np.argmin(score)])
+        if occupancy[cut] == 0:
+            low = high = cut
+            while low > at[0] and not occupancy[low - 1]:
+                low -= 1
+            while high < at[-1] and not occupancy[high + 1]:
+                high += 1
+            cut = (low + high) // 2
+        edges.append(cut)
     return edges + [length]
 
 

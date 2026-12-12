@@ -3,6 +3,10 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 FRAME_MS = 90
+GESTURE_COUNT = 32
+GESTURE_FRAME_MS = 45
+POSTURE_FRAME_MS = 40
+POSTURE_COUNT = 40
 IDLE_FRAME_MS = 160
 IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
@@ -37,10 +41,14 @@ class Motion:
         return self.key in ("idle_stand", "idle_sit")
 
     @property
+    def is_transition(self):
+        return self.key in ("stand2sit", "sit2stand")
+
+    @property
     def dependencies(self):
         if self.is_idle:
             return ()
-        if self.key in ("stand2sit", "sit2stand"):
+        if self.is_transition:
             return ("idle_stand", "idle_sit")
         return ("idle_sit",) if self.group == "坐姿动作" else ("idle_stand",)
 
@@ -55,19 +63,37 @@ class Motion:
 
     @property
     def keyframes(self):
-        if self.key in ("stand2sit", "sit2stand"):
-            return (0, 5, 10, 15)
-        if self.key in ("wave", "sit_wave"):
-            return (0, 2, 4, 6)
-        if self.key == "stretch":
-            return tuple(range(9))
-        if self.key in ("sit_pout", "sit_doze", "surprised"):
-            return (0, 2, 4, 7)
-        return ()
+        if self.is_transition:
+            # One and two thirds of the displacement, after easing.
+            return (0, 15, 24, self.count - 1)
+        if self.is_idle:
+            return ()
+        if self.key in ("wave", "sit_wave", "sit_clap"):
+            return (0, 5, 9, 12)
+        if self.key in ("stretch", "jump"):
+            return (0, 2, 4, 6, 8, 10, 12, 14, 15)
+        if self.key == "kiss":
+            return (0, 5, 7, 9, 12, 18, 20, 22, 27)
+        if self.key == "sit_rock":
+            return (0, 8, 16, 23)
+        if self.key == "glasses":
+            return (0, 6, 9, 13)
+        return (0, 4, 8, 13)
 
     @property
     def frame_ms(self):
-        return IDLE_FRAME_MS if self.is_idle else FRAME_MS
+        if self.is_idle:
+            return IDLE_FRAME_MS
+        if self.is_transition:
+            return POSTURE_FRAME_MS
+        if self.key == "sit_doze":
+            return 80
+        if self.key in ("stretch", "sit_rock"):
+            return 60
+        return GESTURE_FRAME_MS
+
+    def interval_for(self, count):
+        return FRAME_MS if count == 16 else self.frame_ms
 
 
 MOTIONS = (
@@ -75,45 +101,45 @@ MOTIONS = (
            "双脚固定，胸肩随呼吸轻微起伏，每轮分开轻眨两次眼。"),
     Motion("idle_sit", "坐姿待机", "待机与切换", 48, "侧坐在地面上，双膝与鞋尖一起朝画面左前方，轻微呼吸与眨眼；首尾姿态一致。",
            "双手抱膝，臀部和鞋尖固定，胸肩轻微起伏，每轮分开轻眨两次眼。"),
-    Motion("stand2sit", "站立 → 坐下", "待机与切换", 16, "从自然站立缓缓下蹲，最后侧坐在地面并抱膝。",
+    Motion("stand2sit", "站立 → 坐下", "待机与切换", POSTURE_COUNT, "从自然站立缓缓下蹲，最后侧坐在地面并抱膝。",
            "先屈膝再降低髋部，手臂逐渐抱膝，坐稳时连续两帧减小位移。"),
-    Motion("sit2stand", "坐姿 → 站起", "待机与切换", 16, "从侧坐抱膝姿势缓缓起身，最后自然站立。",
+    Motion("sit2stand", "坐姿 → 站起", "待机与切换", POSTURE_COUNT, "从侧坐抱膝姿势缓缓起身，最后自然站立。",
            "先前倾支撑，再逐步伸膝抬髋，接近站直时缓缓收势。"),
-    Motion("jump", "跳跃", "站立动作", 16, "自然站立，屈膝蓄力，向上轻跳，双脚着地，恢复站立。",
+    Motion("jump", "跳跃", "站立动作", GESTURE_COUNT, "自然站立，屈膝蓄力，向上轻跳，双脚着地，恢复站立。",
            "蓄力时膝盖逐渐弯曲，离地后沿同一弧线升降，落地先屈膝再站稳。"),
-    Motion("nod", "点头", "站立动作", 16, "保持站立，小幅低头点头再复位，肩膀和脚底稳定。",
+    Motion("nod", "点头", "站立动作", GESTURE_COUNT, "保持站立，小幅低头点头再复位，肩膀和脚底稳定。",
            "用下巴画一条短弧，最低处略停一拍，再沿原路径抬头。"),
-    Motion("heart", "比心", "站立动作", 16, "保持站立，抬起双手在胸前比心，稍停，再放下。",
+    Motion("heart", "比心", "站立动作", GESTURE_COUNT, "保持站立，抬起双手在胸前比心，稍停，再放下。",
            "双手从两侧逐帧靠近胸前，指尖相接后稍停，再循原路放下。"),
-    Motion("kiss", "飞吻", "站立动作", 16, "保持站立，手指贴近嘴唇，往前轻送飞吻，再复位。",
+    Motion("kiss", "飞吻", "站立动作", GESTURE_COUNT, "保持站立，手指贴近嘴唇，往前轻送飞吻，再复位。",
            "先让手指靠近嘴唇，再舒展手掌向前送出，肩线和脚底保持稳定。"),
-    Motion("glasses", "推眼镜", "站立动作", 16, "保持站立，手抬至鼻梁轻推眼镜，再放下；没有眼镜则轻碰鼻梁。",
+    Motion("glasses", "推眼镜", "站立动作", GESTURE_COUNT, "保持站立，手抬至鼻梁轻推眼镜，再放下；没有眼镜则轻碰鼻梁。",
            "手指沿短弧靠近鼻梁，轻推时只动指尖，随后沿原路放手。"),
-    Motion("wave", "挥手", "站立动作", 16, "一只手抬到耳朵旁，手掌向前，轻轻挥两次，放回身侧。",
+    Motion("wave", "挥手", "站立动作", GESTURE_COUNT, "一只手抬到耳朵旁，手掌向前，轻轻挥两次，放回身侧。",
            "上臂缓缓抬起后保持稳定，主要用手腕沿小弧线摆动，换向时收小位移。"),
-    Motion("stretch", "伸懒腰", "站立动作", 16, "双手伸过头顶向外舒展，闭眼深呼吸，再回到自然站姿。",
+    Motion("stretch", "伸懒腰", "站立动作", GESTURE_COUNT, "双手伸过头顶向外舒展，闭眼深呼吸，再回到自然站姿。",
            "双肘先弯再伸，手掌接近头顶时减速，伸展后逐渐放松。"),
-    Motion("cheer", "欢呼", "站立动作", 16, "笑着举起双拳做出庆祝姿势，轻轻踮脚，然后放下双手。",
+    Motion("cheer", "欢呼", "站立动作", GESTURE_COUNT, "笑着举起双拳做出庆祝姿势，轻轻踮脚，然后放下双手。",
            "两只拳头连续上举，脚跟随上举轻抬，再缓缓落稳。"),
-    Motion("surprised", "惊讶", "站立动作", 16, "双手短暂抬向脸颊，眼睛睁大、嘴微张，稍后放松复位。",
+    Motion("surprised", "惊讶", "站立动作", GESTURE_COUNT, "双手短暂抬向脸颊，眼睛睁大、嘴微张，稍后放松复位。",
            "双手逐渐抬到脸侧，嘴只张开一次，在顶点停两帧，再沿原路缓缓合上。"),
-    Motion("sit_nod", "点头", "坐姿动作", 16, "抱膝坐姿，轻轻低头点头后复位。",
+    Motion("sit_nod", "点头", "坐姿动作", GESTURE_COUNT, "抱膝坐姿，轻轻低头点头后复位。",
            "抱膝的手固定在膝上，下巴小幅压低后缓缓回正。"),
-    Motion("sit_pout", "嘟嘴", "坐姿动作", 16, "保持坐姿，微微鼓脸嘟嘴，表情渐渐恢复。",
+    Motion("sit_pout", "嘟嘴", "坐姿动作", GESTURE_COUNT, "保持坐姿，微微鼓脸嘟嘴，表情渐渐恢复。",
            "嘴角逐帧收拢，两颊渐鼓再渐松，头和肩保持稳定。"),
-    Motion("sit_heart", "比心", "坐姿动作", 16, "保持坐姿，双手离开膝盖在胸前比心，再抱膝。",
+    Motion("sit_heart", "比心", "坐姿动作", GESTURE_COUNT, "保持坐姿，双手离开膝盖在胸前比心，再抱膝。",
            "双手从膝上逐渐抬到胸前，指尖接触后略停，再落回膝上。"),
-    Motion("sit_glasses", "推眼镜", "坐姿动作", 16, "保持坐姿，抬手轻推眼镜后复位；没有眼镜则轻碰鼻梁。",
+    Motion("sit_glasses", "推眼镜", "坐姿动作", GESTURE_COUNT, "保持坐姿，抬手轻推眼镜后复位；没有眼镜则轻碰鼻梁。",
            "托膝的一侧固定，另一只手沿短弧靠近镜框，轻推后放回。"),
-    Motion("sit_doze", "打瞌睡", "坐姿动作", 16, "抱膝坐着，眼皮慢慢合上，头向下点，短暂睡着后苏醒。",
+    Motion("sit_doze", "打瞌睡", "坐姿动作", GESTURE_COUNT, "抱膝坐着，眼皮慢慢合上，头向下点，短暂睡着后苏醒。",
            "眼皮渐合，头随困意小幅垂下，抬头和睁眼分两拍完成。"),
-    Motion("sit_rock", "抱膝摇晃", "坐姿动作", 16, "抱紧双膝，上身左右轻摆，最后回正。",
+    Motion("sit_rock", "抱膝摇晃", "坐姿动作", GESTURE_COUNT, "抱紧双膝，上身左右轻摆，最后回正。",
            "以臀部为支点轻摆，头肩同行，摆到两侧端点时自然减速。"),
-    Motion("sit_wave", "招手", "坐姿动作", 16, "一手搭在膝盖上，另一手抬起挥动两次，最后回到抱膝姿势。",
+    Motion("sit_wave", "招手", "坐姿动作", GESTURE_COUNT, "一手搭在膝盖上，另一手抬起挥动两次，最后回到抱膝姿势。",
            "坐稳并保持肩膀平稳，抬手后仅用腕部左右轻摆，再缓缓放回。"),
-    Motion("sit_clap", "鼓掌", "坐姿动作", 16, "保持坐姿，双手在胸前合拢又分开两次，随后放回膝盖。",
+    Motion("sit_clap", "鼓掌", "坐姿动作", GESTURE_COUNT, "保持坐姿，双手在胸前合拢又分开两次，随后放回膝盖。",
            "合掌和分掌都画出中间位置，两手接触时短暂停留。"),
-    Motion("sit_chin", "托腮", "坐姿动作", 16, "肘搭膝盖，手掌撑住下巴，头微偏，稍停后松手回到侧坐待机。",
+    Motion("sit_chin", "托腮", "坐姿动作", GESTURE_COUNT, "肘搭膝盖，手掌撑住下巴，头微偏，稍停后松手回到侧坐待机。",
            "先把手肘落到膝上，再让脸颊逐渐靠向手掌，松手时逆向回正。"),
 )
 MOTION_BY_KEY = {motion.key: motion for motion in MOTIONS}

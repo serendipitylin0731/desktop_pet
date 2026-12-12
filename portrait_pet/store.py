@@ -198,9 +198,12 @@ class Project:
             write_json(self.meta, {**self.data, **changes})
             self.data.update(changes)
 
+    def motion_counts(self, sprite):
+        return {key: len(paths) for key in self.data.get("motion_versions", {}).get(sprite, {})
+                if key in MOTION_BY_KEY and (paths := self.motion_paths(key, sprite))}
+
     def completed_motions(self, sprite):
-        return {key for key in self.data.get("motion_versions", {}).get(sprite, {})
-                if key in MOTION_BY_KEY and self.motion_paths(key, sprite)}
+        return set(self.motion_counts(sprite))
 
     def motion_coverage(self):
         return {o.sprite: self.completed_motions(o.sprite) for o in self.outfits() if o.sprite}
@@ -297,7 +300,13 @@ class Project:
         active = self.data.get("motion_versions", {}).get(sprite, {}).get(action)
         if not valid_id(active):
             return []
-        return numbered_frames(folder / active, MOTION_BY_KEY[action].count)
+        motion = MOTION_BY_KEY[action]
+        count = motion.count
+        if not motion.is_idle:
+            count = read_json(folder / active / "generation.json").get("count", 16)
+            if type(count) is not int or count not in (16, motion.count):
+                return []
+        return numbered_frames(folder / active, count)
 
     def playback_frames(self, action, sprite, frames, *, idle_frames=None):
         if not frames:

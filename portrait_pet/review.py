@@ -6,8 +6,10 @@ from math import ceil
 import urllib.error
 import urllib.request
 
+import numpy as np
 from PIL import Image, ImageDraw
 
+from .catalog import GESTURE_COUNT, POSTURE_COUNT
 from .prompts import MOTION_BEATS, SIDE_SEAT
 from .seedream import GenerationError, data_uri, error_detail
 
@@ -45,10 +47,82 @@ def contact_sheets(frames):
 
 
 def motion_criteria(motion):
-    detail = f"{motion.label}。{motion.direction} {motion.timing_hint} {MOTION_BEATS[motion.key]}"
-    if "idle_sit" in motion.postures or motion.key == "idle_sit":
+    if motion.key == "glasses":
+        # The four source tiles and the full animation have different frame
+        # numbers. Judge contact on the hold, not during the reach.
+        return (f"站姿推眼镜。全程{motion.count}帧，每帧{motion.frame_ms}毫秒。"
+                "F01至F09一只手抬起，F10手指经过脸颊下侧或下巴高度，此时尚未触镜。"
+                "F14至F19指尖应碰到两片镜片之间的镜梁，眼镜小幅上移。没有眼镜时只轻触鼻梁，不新增镜框。"
+                "F20至F32复位。检查这段实际播放中有没有戳眼、偏离镜梁、动作错位、袖口断裂、手指异常或肢体数量错误。"
+                "检查另一只手和脚是否稳定。放大图用于核实指尖接触和对称性。")
+    detail = (f"{motion.label}。{motion.direction} {motion.timing_hint} {MOTION_BEATS[motion.key]}"
+              f" 全程{motion.count}帧，每帧{motion.frame_ms}毫秒。逐页顺序连续，跨页时不能重新开始动作。")
+    if motion.is_transition:
+        detail += " 单程从起点进入终点，头顶沿一个方向逐渐升降，重点看鞋底是否离地、左右换位、先反向滑出再突然归位。"
+    elif not motion.is_idle:
+        detail += " 检查起手与收手是否自然，手臂活动时是否残留原来搭在膝上或垂在身侧的手，袖口与膝盖是否截断。"
+    if motion.is_transition:
+        detail += (" 站立端两脚朝前，侧坐端须与给定坐姿待机原图一致。只在坐稳时检查侧坐方向，"
+                   "髋部相对双鞋偏右即可。过渡中的半蹲、转膝和重心移动应当连续。")
+    elif "idle_sit" in motion.postures:
         detail += " 所有坐稳的帧必须侧坐。" + SIDE_SEAT + " 拒绝双鞋在正面平行并排、髋部居中的正坐。"
     return detail
+
+
+def posture_measurements(frames):
+    from .motion_frames import landmarks
+    points = np.stack([landmarks(frame) for frame in frames])
+    # Measure both edges of the ground contact band, not just the lowest
+    # pixel (which changes sides as the nearer shoe takes the weight).
+    track = np.column_stack((points[:, :3], points[:, 3:].mean(axis=1)))
+    top, floor, head, feet = track.T
+    limit = frames[0].height
+    direction = np.sign(top[-1] - top[0])
+    for i, (dy, ground, dx, slip) in enumerate(np.diff(track, axis=0), 1):
+        if (abs(dy) > .023 * limit or direction * dy < -.008 * limit
+                or abs(ground) > .012 * limit or abs(dx) > .022 * limit or abs(slip) > .035 * limit):
+            raise GenerationError(f"第{i}到{i+1}帧头部或鞋底突跳。请保持头部单向移动，双鞋接地，逐步转膝。")
+    return (" 逐帧量得鞋底区域左右边界的中点横坐标为" + "、".join(str(round(x)) for x in feet)
+            + f"。相邻帧头部中心最大横移{max(abs(np.diff(head))):.1f}像素，"
+              f"地面接触点最大纵向变化{max(abs(np.diff(floor))):.1f}像素。")
+
+
+def face_detail(frames):
+    # Full-body thumbnails are too small to tell a fingertip on the bridge
+    # of the glasses from one on the lips. Keep one crop for all four poses.
+    from .motion_frames import landmarks
+    top, floor, center, *_ = landmarks(frames[0])
+    radius = round((floor - top) * .224)
+    x, y = round(center), round(top + (floor-top)*.315)
+    sheet = Image.new("RGBA", (radius * 4, (radius + 12) * 4))
+    draw = ImageDraw.Draw(sheet)
+    for i, number in enumerate((1, 10, 14, 17)):
+        crop = frames[number-1].crop((x-radius, y-radius, x+radius, y+radius))
+        offset = i % 2 * radius*2, i // 2 * (radius+12)*2
+        sheet.paste(crop, offset)
+        draw.text((offset[0], offset[1] + radius*2), f"F{number:02}", fill="black")
+    return preview_uri(sheet.resize((sheet.width * 2, sheet.height * 2), Image.Resampling.LANCZOS),
+                       max(sheet.size) * 2)
+
+
+def bridge_motion(frames):
+    """Report a measured displacement only for a distinct, matched dark line."""
+    from .motion_frames import landmarks
+    top, floor, center, *_ = landmarks(frames[0])
+    height = floor - top
+    x, y = round(center), round(top + height * .25)
+    radius = max(2, round(height * .026))
+
+    def profile(frame):
+        band = np.asarray(frame.convert("L"))[y-radius:y+radius+1, x-3:x+4]
+        return np.flatnonzero(np.median(band, axis=1) < 95)
+
+    offsets = [profile(frames[i]) for i in (0, 13, 16, -1)]
+    if any(len(rows) < 2 or rows[-1] - rows[0] >= radius or np.any(np.diff(rows) > 1) for rows in offsets):
+        return ""
+    values = "、".join(f"{y-radius+rows.mean():.1f}" for rows in offsets)
+    return (f" 在两眼之间位置（横坐标{x}附近）实测深色横线中心，F01、F14、F17、F32的纵坐标依次为"
+            f"{values}像素。数值减小表示上移，请对照近景判断是否为镜梁，以及指尖是否触及其下缘。")
 
 
 def inspect_art(provider, criteria, references, frames):
@@ -56,10 +130,17 @@ def inspect_art(provider, criteria, references, frames):
     if not boxes or any(box is None for box in boxes):
         return ["成品存在空帧，请确保每格有完整角色。"]
     measurement = ""
-    if len(frames) == 16:
+    if len(frames) > 1:
         measurement = (" 帧号按每行四格、从左到右再换行读取。"
-                       f"实际画布高度为{frames[0].height}像素，按F01到F16量得轮廓顶端纵坐标为"
+                       f"实际画布高度为{frames[0].height}像素，按F01到F{len(frames):02}量得轮廓顶端纵坐标为"
                        + "、".join(str(box[1]) for box in boxes) + "。请结合实际轮廓判断位移，不把换行误作动作跳变。")
+    if len(frames) == POSTURE_COUNT:
+        try:
+            measurement += posture_measurements(frames)
+        except GenerationError as error:
+            return [str(error)]
+    if len(frames) == GESTURE_COUNT and "推眼镜" in criteria and "坐姿" not in criteria:
+        measurement += bridge_motion(frames)
     content = [{"type": "text", "text": "审查要求：" + criteria + "。先看参考图，再逐格检查最终成品。" + measurement}]
     for index, ref in enumerate(references, 1):
         content.append({"type": "text", "text": f"参考{index}（非成品）："})
@@ -73,6 +154,10 @@ def inspect_art(provider, criteria, references, frames):
                                     + f"帧与参考{index}完全相同。请据此定位起止姿态，分别核对中间各帧。"})
     content.append({"type": "text", "text": "以下为实际成品。深色横条及F编号是审片时间轴，灰底表示透明区域。只审核横条上方的画面。"})
     content.extend({"type": "image_url", "image_url": {"url": url}} for url in contact_sheets(frames))
+    if len(frames) == GESTURE_COUNT and any(word in criteria for word in ("推眼镜", "惊讶", "嘟嘴", "飞吻")):
+        content.append({"type": "text", "text": "以下是上面同一成品的面部放大图，用于核对指尖接触和表情。"
+                        "按格下方的原始帧号定位。只在动作顶点要求接触，起手、收手会经过其他位置。以手指最上端为指尖，不要误认指根或指节。"})
+        content.append({"type": "image_url", "image_url": {"url": face_detail(frames)}})
     instruction = ("你是独立的桌宠原画质检员。只按任务要求和参考图审核实际可见问题：指定姿势和动作有无做到、"
                    "服装与身份特征、全身裁切、严重肢体异常，连续帧中人物或双脚是否出现突跳。"
                    "只拒绝可以明确定位、影响播放的实质错误。侧坐时比对髋、两个膝盖和鞋尖的相对位置，脸可朝正前；"
