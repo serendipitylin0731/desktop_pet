@@ -1,5 +1,5 @@
 ﻿#define Product "宠映工坊"
-#define Version "1.2.9"
+#define Version "1.2.10"
 #define Exe "YingPetStudio.exe"
 #ifndef BundleDir
   #define BundleDir "..\dist\YingPetStudio"

@@ -92,8 +92,21 @@ class StudioTest(unittest.TestCase):
         if self.ui.busy:
             loop = QEventLoop()
             self.ui.thread.finished.connect(loop.quit)
-            QTimer.singleShot(15_000, loop, loop.quit)
-            loop.exec()
+            # A batch can rebuild several wardrobe pairs. Observe progress
+            # on the GUI thread, since a fast worker may already be deleted.
+            watchdog = QTimer(loop, singleShot=True)
+            watchdog.timeout.connect(loop.quit)
+            for _ in range(6):
+                before = self.ui.status_text.text()
+                watchdog.start(15_000)
+                loop.exec()
+                if not self.ui.busy or self.ui.status_text.text() == before:
+                    break
+            if self.ui.busy:
+                self.ui.cancel_job()
+                watchdog.start(10_000)
+                loop.exec()
+                self.fail("generation thread stopped making progress")
         self.assertFalse(self.ui.busy, "generation thread did not finish")
 
     def test_startup_popup_retires_after_the_first_visible_paint(self):
@@ -827,6 +840,84 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(page.play_buttons["wave"].isChecked())
         self.assertFalse(self.ui.busy)
 
+    def test_wardrobe_clip_timing_reverse_and_blink_handoff(self):
+        p, pet = self.add_pet(), self.pet
+        a, b, other = uuid4().hex, uuid4().hex, p.create_outfit("外套")
+        png = render_fixture()
+        for outfit, sprite in ((ORIGINAL_OUTFIT, a), (other, b)):
+            p.portrait(sprite).parent.mkdir(parents=True)
+            p.portrait(sprite).write_bytes(png)
+            p.add_portrait_candidate(outfit, sprite)
+            p.select_outfit_version(outfit, sprite)
+        idle = p.assets_for(a, "idle_stand") / uuid4().hex
+        idle.mkdir(parents=True)
+        for i in range(1, 49):
+            (idle / f"f{i:02}.png").write_bytes(png)
+        write_json(idle / "generation.json", {"count": 48})
+        p.select_motion("idle_stand", idle.name, a)
+        self.assertTrue(pet.start(p))
+        wardrobe = self.ui.wardrobe_page
+        wardrobe.refresh(other)
+        wardrobe.tabs.setCurrentIndex(1)
+        player = wardrobe.player
+        root = p.transform_dir(a, b)
+
+        for count, interval in ((16, 70), (25, 70), (35, 50)):
+            folder = root / uuid4().hex
+            folder.mkdir(parents=True)
+            paths = [folder / f"f{i:02}.png" for i in range(1, count+1)]
+            for path in paths:
+                path.write_bytes(png)
+            write_json(root / "active.json", {"version": folder.name})
+            self.assertEqual(p.transform_paths(a, b), paths)
+            write_json(folder / "generation.json", {"count": count})
+            for source, target, outfit, expected in ((a, b, other, paths), (b, a, ORIGINAL_OUTFIT, paths[::-1])):
+                wardrobe.source.setCurrentIndex(wardrobe.source.findData(source))
+                wardrobe.target.setCurrentIndex(wardrobe.target.findData(target))
+                wardrobe.change_pair()
+                self.assertEqual(player.frames, expected)
+                self.assertEqual(player.timer.interval(), interval)
+                self.assertIn(f"{count} 帧 · {interval} 毫秒", wardrobe.transform_timing.text())
+                player.play.click()
+                for _ in range(count):
+                    player.tick()
+                self.assertFalse(player.timer.isActive())
+                self.assertEqual(player.timeline.currentRow(), count-1)
+                state = []
+
+                def in_zoom():
+                    large = player.enlarged
+                    try:
+                        large.play.click()
+                        state.append((large.timeline.currentRow(), large.timer.interval()))
+                        for _ in range(count):
+                            large.tick()
+                        state.append((large.timeline.currentRow(), large.timer.isActive()))
+                    finally:
+                        large.window().accept()
+
+                QTimer.singleShot(0, in_zoom)
+                player.zoom.click()
+                self.assertEqual(state, [(0, interval), (count-1, False)])
+                if source == a:
+                    pet.frame = 10 if count == 16 else 32
+                self.assertTrue(pet.switch_outfit(outfit))
+                if source == a:
+                    self.assertEqual(pet.mode, "idle")
+                    pet.advance()
+                self.assertEqual(pet.playing_frames, expected)
+                self.assertEqual(pet.frame_timer.interval(), interval)
+                for _ in range(count):
+                    pet.advance()
+                self.assertEqual(pet.sprite, target)
+            if count == 25:
+                write_json(folder / "generation.json", {"frame_ms": 50})
+                self.assertFalse(p.transform_paths(a, b))
+            if count == 35:
+                write_json(folder / "generation.json", {})
+                paths[-1].unlink()
+                self.assertFalse(p.transform_paths(a, b))
+
     def test_home_switch_and_wardrobe_playback(self):
         ui = self.ui
         self.assertIsNone(ui.project)
@@ -887,6 +978,11 @@ class StudioTest(unittest.TestCase):
             self.wait_job()
         self.assertEqual(len(a.motion_paths("wave", outfit.sprite)), 16)
         self.assertEqual(len(a.motion_paths("wave", a.approved)), 16)
+        self.assertNotEqual(wardrobe.player.frames, frames)
+        frames = wardrobe.player.frames
+        self.assertEqual(frames, a.transform_paths(a.approved, outfit.sprite, allow_reverse=True))
+        self.assertEqual(frames[0].read_bytes(), a.motion_paths("idle_stand", a.approved)[0].read_bytes())
+        self.assertEqual(frames[-1].read_bytes(), a.motion_paths("idle_stand", outfit.sprite)[0].read_bytes())
 
         ui.show_home()
         self.app.processEvents()
@@ -897,6 +993,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(ui.home.content.itemAt(0).widget().objectName(), "pinnedPet")
         self.assertTrue(ui.pet.switch_outfit(outfit.id))
         self.assertEqual(ui.pet.current, "outfit_change")
+        self.assertEqual(ui.pet.playing_frames, frames)
         self.assertEqual(wardrobe.player.timer.interval(), ui.pet.frame_timer.interval())
         for _ in frames:
             ui.pet.advance()

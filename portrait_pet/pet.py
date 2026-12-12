@@ -6,8 +6,8 @@ from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget, QWidgetAction
 
 from . import APP_NAME
-from .catalog import (ASSETS, BASE_SIZE, FRAME_MS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE,
-                      SCALE_RANGE, TRANSFORM_FRAME_MS, percent_value)
+from .catalog import (ASSETS, BASE_SIZE, FRAME_MS, IDLE_BLINK_FRAMES, MOTIONS, MOTION_BY_KEY,
+                      OPACITY_RANGE, SCALE_RANGE, percent_value, transform_interval)
 from .player import FrameDecoder
 from .store import ORIGINAL_OUTFIT
 from .tray import pet_tray_icon
@@ -120,7 +120,12 @@ class DesktopPet(QWidget):
         self.outfit_timer.stop()
         self.outfit_change = outfit
         if self.mode == "idle":
-            self.start_outfit_change()
+            if self.frame in IDLE_BLINK_FRAMES and self.frame_timer.isActive():
+                # Finish only the current blink, never wait for a breath cycle.
+                self.action_timer.stop()
+                self.switch_timer.stop()
+            else:
+                self.start_outfit_change()
         return True
 
     def start_outfit_change(self):
@@ -237,6 +242,9 @@ class DesktopPet(QWidget):
     def advance(self):
         if self.project is None:
             return
+        if self.mode == "idle" and self.outfit_change:
+            self.start_outfit_change()
+            return
         if self.sender() is self.frame_timer and self.frame_job:
             # Do not skip drawings while a slow disk is still reading them.
             if any(path not in self.pixmaps for path in self.playing_frames[self.frame:self.frame+2]):
@@ -337,7 +345,9 @@ class DesktopPet(QWidget):
         self.current, self.mode, self.frame = key, mode, 0
         self.playing_frames = self.paths[key]
         self.prefetch_frames()
-        self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].interval_for(len(self.playing_frames)))
+        count = len(self.playing_frames)
+        interval = transform_interval(count) if mode == "outfit" else MOTION_BY_KEY[key].interval_for(count)
+        self.frame_timer.start(interval)
         self.update()
 
     def auto_switch(self):

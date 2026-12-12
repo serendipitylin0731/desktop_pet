@@ -203,9 +203,10 @@ class PipelineTest(unittest.TestCase):
         reviewer.assert_not_called()
         transformed = self.project.transform_paths(first, next_version)
         self.assertEqual(len(transformed), TRANSFORM_COUNT)
-        self.assertEqual(transformed[0].read_bytes(), self.project.portrait(first).read_bytes())
+        standing = self.project.motion_paths("idle_stand", first)[0]
+        self.assertEqual(transformed[0].read_bytes(), standing.read_bytes())
         self.assertEqual(transformed[-1].read_bytes(), self.project.portrait(next_version).read_bytes())
-        with Image.open(self.project.portrait(first)) as image:
+        with Image.open(standing) as image:
             base = np.array(image)
         for path in transformed[1:9]:
             with Image.open(path) as frame:
@@ -577,7 +578,61 @@ class PipelineTest(unittest.TestCase):
         for frame, opacity in zip(frames, sweep.weights[:, 170] / 255):
             actual = np.asarray(frame.crop(inner_face))
             np.testing.assert_allclose(actual, original*(1-opacity) + target*opacity, atol=1)
-        self.assertEqual(frames[6].crop((230, 555, 410, 594)).tobytes(), after.crop((230, 555, 410, 594)).tobytes())
+        soles = (230, 555, 410, 594)
+        self.assertEqual(frames[14].crop(soles).tobytes(), after.crop(soles).tobytes())
+        # Check decoded colors independently of the renderer's schedule.
+        for box in (inner_face, (230, 310, 410, 491), soles):
+            pixels = np.stack([np.asarray(f.crop(box).convert("RGBa"), dtype=np.int16) for f in frames])
+            steps = np.abs(np.diff(pixels, axis=0)).mean(axis=(1, 2, 3))
+            self.assertGreater(steps.sum(), 1)
+            self.assertLess(steps.max(), .15*steps.sum())
+            self.assertLess(np.abs(np.diff(steps)).max(), .05*steps.sum())
+
+    def test_change_registers_moving_eyes_without_double_pupils_in_either_direction(self):
+        from portrait_pet.outfit_frames import OutfitReview, OutfitSweep
+
+        def head(y, glasses):
+            im = Image.new("RGBA", (320, 320))
+            pen = ImageDraw.Draw(im)
+            pen.rectangle((125, 120, 195, 285), fill="teal")
+            pen.ellipse((98, 30, 222, 153), fill="#ffd8bb")
+            for x in (142, 178):
+                if glasses:
+                    pen.ellipse((x-14, y-12, x+14, y+12), outline="#673d3c", width=2)
+                pen.ellipse((x-6, y-6, x+6, y+6), fill="#160f10")
+            return im
+
+        before, after = head(105, False), head(91, True)
+        for a, b, sign in ((before, after, -1), (after, before, 1)):
+            sweep = OutfitSweep(a, b, "无特效")
+            review = OutfitReview(sweep)
+            centers = []
+            for f in sweep.frames():
+                review.check(f)
+                # Dark iris core must remain a single object of similar size,
+                # even halfway through the fade when a cross-dissolve loses it.
+                ys = np.nonzero(np.asarray(f)[76:118, 131:153, 0] < 80)[0]
+                self.assertGreater(ys.size, 80)
+                self.assertLess(np.ptp(ys), 15)
+                centers.append(ys.mean())
+            self.assertTrue(review.result()["aligned_eyes"])
+            self.assertLess(np.max(np.abs(np.diff(centers))), 2)
+            self.assertGreaterEqual((sign*np.diff(centers)).min(), -.1)
+
+    def test_change_audit_rejects_single_frame_head_swap_even_when_render_matches_schedule(self):
+        from portrait_pet.outfit_frames import OutfitReview, OutfitSweep
+        before = Image.new("RGBA", (200, 220))
+        ImageDraw.Draw(before).rectangle((60, 19, 140, 200), fill="teal")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle((60, 19, 140, 80), fill="peachpuff")
+        sweep = OutfitSweep(before, after, "无特效")
+        sweep.weights[:20, :90] = 0
+        sweep.weights[20:, :90] = 255
+        review = OutfitReview(sweep)
+        for frame in sweep.frames():
+            review.check(frame)
+        with self.assertRaisesRegex(GenerationError, "头部变化过快"):
+            review.result()
 
     def test_transform_effects_are_deterministic_and_outside_both_silhouettes(self):
         from portrait_pet.outfit_frames import OutfitReview, OutfitSweep, effect_style

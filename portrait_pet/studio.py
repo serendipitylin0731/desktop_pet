@@ -23,7 +23,8 @@ from .theme import apply_theme
 from .wardrobe import WardrobePage
 from .widgets import Artboard, button, combo, horizontal, label
 from .worker import Worker
-from .workflow import Stopped, audit_sitting_anchor, make_motion, make_portrait, make_transform
+from .workflow import (Stopped, audit_sitting_anchor, make_motion, make_portrait, make_transform,
+                       transform_sync_plan)
 
 
 STAGES = ("衣柜", "动作", "部署")
@@ -33,6 +34,7 @@ class Studio(QMainWindow):
     motion_started = Signal(str, str)
     motion_saved = Signal(str)
     variant_ready = Signal(str, str)
+    transform_saved = Signal(str, str)
 
     def __init__(self, library, pet):
         super().__init__()
@@ -166,6 +168,7 @@ class Studio(QMainWindow):
         self.variant_ready.connect(self.motion_page.variant_saved)
         self.motion_started.connect(self.motion_page.motion_started)
         self.motion_saved.connect(self.motion_page.motion_saved)
+        self.transform_saved.connect(self.refresh_transform)
         self.views.addWidget(console)
         self.console = console
         self.update_provider_label()
@@ -581,6 +584,7 @@ class Studio(QMainWindow):
                         keys = project.motion_sync_plan(outfit.sprite, notes)
         for key in keys:
             revisions = {}
+            generated = set()
             for outfit in outfits:
                 if cancelled.is_set():
                     raise Stopped("已停止。已完成的动作已保存。")
@@ -596,11 +600,17 @@ class Studio(QMainWindow):
                 else:
                     project.select_motion(key, version, outfit.sprite)
                     self.variant_ready.emit(key, outfit.sprite)
+                generated.add(outfit.sprite)
                 count += 1
             if revisions:
                 project.select_motion_versions(key, revisions)
                 self.variant_ready.emit(key, outfits[-1].sprite)
             self.motion_saved.emit(key)
+            if key == "idle_stand" and generated:
+                # Wait until all selected idle versions are active. One local
+                # rebuild then covers both endpoints, including batch edits.
+                plan = transform_sync_plan(project, generated)
+                self.sync_transforms(project, plan, progress, cancelled)
         return count
 
     def submit_motions(self, keys, *, batch=False, trigger=None):
@@ -656,6 +666,31 @@ class Studio(QMainWindow):
             self.status("变装帧已生成。播放预览后，可在桌面切换这两套服装。")
 
         self.start_job(task, done, self.wardrobe_page.submit_transform)
+
+    def sync_transforms(self, project, plan, progress, cancelled):
+        for index, (source, target, note) in enumerate(plan, 1):
+            def report(message):
+                progress(f"同步换装 {index}/{len(plan)} · {message}")
+            make_transform(project, source, target, None, note, report, cancelled)
+            self.transform_saved.emit(source, target)
+        return len(plan)
+
+    def standing_changed(self, changed=None):
+        """Manual changes use the same cancellable local task as the wardrobe."""
+        if self.busy:
+            return
+        project = self.project
+        plan = transform_sync_plan(project, changed)
+        if plan:
+            self.start_job(lambda progress, cancelled: self.sync_transforms(project, plan, progress, cancelled),
+                           lambda count: self.status(f"已按当前站姿更新 {count} 组换装。"),
+                           self.wardrobe_page.submit_transform)
+
+    @Slot(str, str)
+    def refresh_transform(self, source, target):
+        wardrobe = self.wardrobe_page
+        if {source, target} == {wardrobe.source.currentData(), wardrobe.target.currentData()}:
+            wardrobe.change_pair()
 
     def wear_outfit(self, outfit_id):
         if self.busy:

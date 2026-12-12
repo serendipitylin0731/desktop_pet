@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from . import VERSION
 from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
@@ -14,7 +15,7 @@ from .outfit_frames import OutfitReview, OutfitSweep
 from .prompts import motion_prompt, portrait_prompt
 from .review import inspect_art, motion_criteria, validate_motion
 from .seedream import GenerationError, data_uri, generate
-from .store import ORIGINAL_OUTFIT, write_json
+from .store import ORIGINAL_OUTFIT, read_json, write_json
 
 
 class Stopped(GenerationError):
@@ -181,12 +182,55 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     return version
 
 
+def standing_anchor(project, sprite):
+    # Match the actual idle frame shown on the desktop, including its fallback
+    # when a standing clip is missing, incomplete or muted.
+    if project.playback_enabled(sprite, "idle_stand"):
+        frames = project.motion_paths("idle_stand", sprite)
+        if frames:
+            return frames[0]
+    return project.portrait(sprite)
+
+
+def transform_anchors(project, before, after):
+    # Versioned relative paths survive moving a pet to another installation.
+    return {"source": before.relative_to(project.folder).as_posix(),
+            "target": after.relative_to(project.folder).as_posix()}
+
+
+def transform_sync_plan(project, changed=None):
+    """Find active local clips whose selected standing artwork has changed."""
+    sprites = sorted({outfit.sprite for outfit in project.outfits() if outfit.sprite})
+    affected = set(sprites) if changed is None else set(changed)
+    anchors = {}
+    plan = []
+    for source in sprites:
+        for target in sprites:
+            if source == target or (source not in affected and target not in affected):
+                continue
+            # Only the stored direction owns this clip. Reverse playback
+            # reuses it and must not cause a second generation.
+            paths = project.transform_paths(source, target)
+            if not paths:
+                continue
+            info = read_json(paths[0].parent / "generation.json")
+            if info.get("model") != "local-outfit-sweep":
+                continue
+            for sprite in (source, target):
+                if sprite not in anchors:
+                    anchors[sprite] = standing_anchor(project, sprite)
+            if info.get("anchors") != transform_anchors(project, anchors[source], anchors[target]):
+                note = info.get("note")
+                plan.append((source, target, note if isinstance(note, str) else ""))
+    return plan
+
+
 def make_transform(project, source, target, provider, note, progress, cancelled):
     root = project.transform_dir(source, target)
-    before, after = project.portrait(source), project.portrait(target)
     if cancelled.is_set():
         raise Stopped("已取消生成变装过程。")
-    progress("正在本地合成换装，核对两套立绘……")
+    before, after = standing_anchor(project, source), standing_anchor(project, target)
+    progress("正在本地合成换装，核对两套服装的站姿……")
     with Image.open(before) as first, Image.open(after) as last:
         sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"), note)
     review = OutfitReview(sweep)
@@ -207,8 +251,11 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
             progress(f"本地换装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
         if cancelled.is_set():
             raise Stopped("已取消生成变装过程。")
-        write_json(work / "generation.json", {"note": note, "model": "local-outfit-sweep", "count": TRANSFORM_COUNT,
-                                              "frame_ms": TRANSFORM_FRAME_MS, "review": review.result()})
+        write_json(work / "generation.json", {
+            "note": note, "model": "local-outfit-sweep", "renderer": VERSION,
+            "anchors": transform_anchors(project, before, after),
+            "count": TRANSFORM_COUNT, "frame_ms": TRANSFORM_FRAME_MS, "review": review.result(),
+        })
         work.replace(root / version)
         write_json(root / "active.json", {"version": version})
     finally:

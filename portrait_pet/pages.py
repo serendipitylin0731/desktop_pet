@@ -516,6 +516,9 @@ class MotionPage(QWidget):
         pet = self.studio.pet
         if pet.project is project:
             pet.refresh_assets()
+        if key == "idle_stand" and project.playback_enabled(sprite, key) == enabled:
+            # Playback settings apply to every outfit.
+            self.studio.standing_changed()
 
     def queue_motions(self, pending):
         self.queued = pending
@@ -633,6 +636,8 @@ class MotionPage(QWidget):
                 self.update_row(self.key, sprite)
             if self.studio.pet.project is project and self.studio.pet.sprite == sprite:
                 self.studio.pet.refresh_assets()
+            if self.key == "idle_stand" and project.playback_enabled(sprite, self.key):
+                self.studio.standing_changed({sprite})
 
     def load_frames(self, frames):
         motion = MOTION_BY_KEY[self.key]

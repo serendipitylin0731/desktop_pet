@@ -1,7 +1,7 @@
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
-from .catalog import TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+from .catalog import TRANSFORM_COUNT, TRANSFORM_FRAME_MS, transform_interval
 from .pages import PortraitPage, page
 from .player import FramePlayer
 from .store import ORIGINAL_OUTFIT, read_json
@@ -57,7 +57,8 @@ class WardrobePage(QWidget):
         self.submit_transform = GenerationButton(self.studio, "生成变装帧", self.generate_transform)
         self.next_pair = button("下一组", self.open_next_pair)
         self.next_motion = button("前往动作", self.continue_to_motions)
-        prompt_layout.addLayout(horizontal(label(f"本地合成 · {TRANSFORM_COUNT} 帧 · {TRANSFORM_FRAME_MS} 毫秒 / 帧 · 双向可用", "small"),
+        self.transform_timing = label("", "small")
+        prompt_layout.addLayout(horizontal(self.transform_timing,
                                            None, self.submit_transform, self.next_pair, self.next_motion))
         layout.addWidget(prompt)
         return panel
@@ -159,7 +160,12 @@ class WardrobePage(QWidget):
         project = self.studio.project
         direct = project.transform_paths(source, target)
         paths = direct or project.transform_paths(target, source)[::-1]
-        self.player.set_frames(paths)
+        frame_count = len(paths) or TRANSFORM_COUNT
+        interval = transform_interval(frame_count)
+        self.player.timer.setInterval(interval)
+        self.player.set_frames(paths, hold_last=True)
+        origin = "本地合成" if frame_count == TRANSFORM_COUNT else "旧版"
+        self.transform_timing.setText(f"{origin} · {frame_count} 帧 · {interval} 毫秒 / 帧 · 双向可用")
         selected = project.outfit(self.selected_id()).sprite
         if paths and selected in (source, target):
             self.missing_pairs = [item for item in self.missing_pairs if item not in (source, target)]

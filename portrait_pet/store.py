@@ -7,8 +7,9 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import (INTERVAL_LIMITS, LEGACY_GESTURE_COUNT, LEGACY_POSTURE_INTERVALS, MEAN_INTERVALS,
-                      MOTION_BY_KEY, TRANSFORM_COUNT, generation_order)
+from .catalog import (INTERVAL_LIMITS, LEGACY_GESTURE_COUNT, LEGACY_POSTURE_INTERVALS,
+                      LEGACY_TRANSFORM_INTERVALS, MEAN_INTERVALS, MOTION_BY_KEY,
+                      TRANSFORM_COUNT, generation_order, transform_interval)
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 ORIGINAL_OUTFIT = "original"
@@ -378,11 +379,19 @@ class Project:
         version = read_json(folder / "active.json").get("version")
         if valid_id(version):
             version_dir = folder / version
-            count = read_json(version_dir / "generation.json").get("count", 16)
-            if type(count) is int and count in (16, TRANSFORM_COUNT):
+            info = read_json(version_dir / "generation.json")
+            supported = (TRANSFORM_COUNT, *LEGACY_TRANSFORM_INTERVALS)
+            count = info.get("count")
+            if "count" not in info:
+                if "frame_ms" in info:
+                    supported = tuple(n for n in supported if transform_interval(n) == info["frame_ms"])
+                paths = numbered_frames(version_dir, infer=supported)
+            elif type(count) is int and count in supported:
                 paths = numbered_frames(version_dir, count)
-                if paths:
-                    return paths
+            else:
+                paths = []
+            if paths:
+                return paths
         return list(reversed(self.transform_paths(target, source))) if allow_reverse else []
 
 

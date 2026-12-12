@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter
 
-from .catalog import IDLE_BREATH_FRAMES
+from .catalog import IDLE_BLINK_FRAMES, IDLE_BREATH_FRAMES
 from .seedream import GenerationError
 
 
@@ -81,7 +81,7 @@ def idle_frames(opened, closed, motion):
     height = bottom - top
     pivot = top + round(height * .64)
     for index in range(motion.count):
-        pose = blink if index in (10, 32) else opened
+        pose = blink if index in IDLE_BLINK_FRAMES else opened
         phase = (index % IDLE_BREATH_FRAMES) / (IDLE_BREATH_FRAMES - 1)
         rise = height * .006 * (1 - math.cos(math.tau * phase)) / 2
         if rise == 0:
