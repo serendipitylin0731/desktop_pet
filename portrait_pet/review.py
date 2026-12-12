@@ -9,11 +9,12 @@ import urllib.request
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .catalog import GESTURE_COUNT, POSTURE_COUNT
+from .catalog import GESTURE_COUNT, SEATED_REACHES
 from .prompts import MOTION_BEATS, SIDE_SEAT
 from .seedream import GenerationError, data_uri, error_detail
 
 REVIEW_ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+POSTURE_REVIEW = "站坐转换的重心与支撑"
 
 
 def preview_uri(image, side):
@@ -58,7 +59,13 @@ def motion_criteria(motion):
     detail = (f"{motion.label}。{motion.direction} {motion.timing_hint} {MOTION_BEATS[motion.key]}"
               f" 全程{motion.count}帧，每帧{motion.frame_ms}毫秒。逐页顺序连续，跨页时不能重新开始动作。")
     if motion.is_transition:
-        detail += " 单程从起点进入终点，头顶沿一个方向逐渐升降，重点看鞋底是否离地、左右换位、先反向滑出再突然归位。"
+        detail += f" {POSTURE_REVIEW}。"
+        if motion.key == "stand2sit":
+            detail += "F03至F07从微屈膝到深蹲，F09转膝，F11手掌撑地，F13臀部接触地面，F15至F16收手抱膝。"
+        else:
+            detail += "F02至F04松手撑地，F06抬髋，F08至F10从转膝进入深蹲，F12至F16逐步伸膝站直。"
+        detail += ("跟踪颈肩、髋、膝、脚踝的相对位置，逐段核实屈伸与支撑。拒绝直腿整体升降、"
+                   "用压扁躯干代替屈膝、手掌穿腿、关节断开或支撑悬空。头顶单向升降，双脚不能突然滑出、换位或离地。")
     elif not motion.is_idle:
         detail += (" 检查起手与收手是否自然，手臂活动时是否残留原来搭在膝上或垂在身侧的手，袖口与膝盖是否截断。"
                    "沿下巴、颈部、衣领和肩线核对连接，拒绝头悬空、肩颈反向错位、双衣领或断开的半透明袖子。")
@@ -67,6 +74,14 @@ def motion_criteria(motion):
         elif motion.key in ("wave", "sit_wave"):
             detail += (" 逐格追踪同一只手。F02至F04经腰侧或胸前举起，掌心不能被裁掉。"
                        "F05至F12挥动两次，F13至F16原路放下。拒绝断腕、透明手、重复手掌或袖口缺手。")
+        if motion.key in (*SEATED_REACHES, "sit_wave"):
+            detail += " 坐姿手势近景。核对抬手途中肩、脸、膝盖、衣领的相对位置。手腕应逐步经过中间高度，不突然切换手势或在膝上多出一只手。"
+            if motion.key == "sit_heart":
+                detail += " F08、F09两手围成一个心形，检查手指接触、内侧留空，不把衣服图案误作手指。"
+            elif motion.key == "sit_glasses":
+                detail += " F08、F09食指到达镜梁，没有眼镜只碰鼻梁。中途不托腮，不碰眼睛。"
+            elif motion.key == "sit_chin":
+                detail += " F08、F09掌心承托同侧脸颊，检查手指与脸的遮挡关系，不能推镜或穿过下巴。"
     if motion.is_transition:
         detail += (" 站立端两脚朝前，侧坐端须与给定坐姿待机原图一致。只在坐稳时检查侧坐方向，"
                    "髋部相对双鞋偏右即可。过渡中的半蹲、转膝和重心移动应当连续。")
@@ -75,20 +90,28 @@ def motion_criteria(motion):
     return detail
 
 
-def posture_measurements(frames):
+def posture_measurements(frames, *, descending=None):
     from .motion_frames import landmarks
     points = np.stack([landmarks(frame) for frame in frames])
-    # Measure both edges of the ground contact band, not just the lowest
-    # pixel (which changes sides as the nearer shoe takes the weight).
-    track = np.column_stack((points[:, :3], points[:, 3:].mean(axis=1)))
+    # The leading shoe stays visible. A supporting hand or the seated hip
+    # can reach the floor on screen right and must not count as shoe slip.
+    track = points[:, :4]
     top, floor, head, feet = track.T
     limit = frames[0].height
     direction = np.sign(top[-1] - top[0])
+    if abs(top[-1] - top[0]) < .05 * limit or (descending is not None and (direction > 0) != descending):
+        raise GenerationError("站坐起止姿势错误。请确认站立和侧坐的先后顺序，屈膝降低重心，伸膝站直。")
+    if np.ptp(floor) > .035 * limit:
+        raise GenerationError("鞋底累计漂移。请保持接地高度，通过屈膝和髋部折叠改变身高，禁止整体平移。")
+    # A 16-frame transition covers the full height change in 15 steps.
+    # Peak velocity on the smoothstep curve is 1.5 times its mean.
+    vertical_step = max(.023 * limit, 1.8 * abs(top[-1] - top[0]) / (len(frames)-1) + 2)
+    sole_step = max(.035 * limit, 2.1 * abs(feet[-1] - feet[0]) / (len(frames)-1) + 2)
     for i, (dy, ground, dx, slip) in enumerate(np.diff(track, axis=0), 1):
-        if (abs(dy) > .023 * limit or direction * dy < -.008 * limit
-                or abs(ground) > .012 * limit or abs(dx) > .022 * limit or abs(slip) > .035 * limit):
+        if (abs(dy) > vertical_step or direction * dy < -.008 * limit
+                or abs(ground) > .012 * limit or abs(dx) > .022 * limit or abs(slip) > sole_step):
             raise GenerationError(f"第{i}到{i+1}帧头部或鞋底突跳。请保持头部单向移动，双鞋接地，逐步转膝。")
-    return (" 逐帧量得鞋底区域左右边界的中点横坐标为" + "、".join(str(round(x)) for x in feet)
+    return (" 逐帧量得画面左侧鞋底外缘横坐标为" + "、".join(str(round(x)) for x in feet)
             + f"。相邻帧头部中心最大横移{max(abs(np.diff(head))):.1f}像素，"
               f"地面接触点最大纵向变化{max(abs(np.diff(floor))):.1f}像素。")
 
@@ -97,15 +120,17 @@ def validate_motion(motion, frames):
     """Reject broken silhouettes locally, before paying for a visual review."""
     if len(frames) != motion.count:
         raise GenerationError(f"动作需要{motion.count}帧，实际得到{len(frames)}帧。请按分镜完整绘制。")
-    if motion.is_idle or motion.is_transition:
+    if motion.is_idle:
         return
+    if motion.is_transition:
+        posture_measurements(frames, descending=motion.key == "stand2sit")
 
     import cv2
 
     from .motion_frames import landmarks
 
     base = frames[0]
-    top, bottom, *_ = landmarks(base)
+    top, bottom, cx, *_ = landmarks(base)
     height = bottom - top
     sole = round(bottom - height*.09)
     reference = np.asarray(base)
@@ -126,6 +151,13 @@ def validate_motion(motion, frames):
         return np.array([center(mask, .04, .18), center(mask, .41, .48)])
 
     rocking = motion.key == "sit_rock"
+    reaches = motion.key in (*SEATED_REACHES, "sit_wave")
+    if reaches:
+        # A raised palm may cross the cheek or sit beside the head. The
+        # hairline above both brows and the bottom of the lap remain fixed.
+        brow = slice(round(top+.07*height), round(top+.25*height))
+        crown = slice(max(0, round(cx-.12*height)), round(cx+.12*height))
+        lap = round(top+.755*height)
     if rocking:
         neutral = previous = axis(reference[:, :, 3] > 128)
         leans = []
@@ -142,8 +174,13 @@ def validate_motion(motion, frames):
             raise GenerationError(f"第{i}帧主体缺失或比例突变，请保持与待机相同的头身比和画面大小。")
         if len(parts) > 1 and parts[1] > .006 * area:
             raise GenerationError(f"第{i}帧有分离的身体部件，请确保头颈、手臂、手掌、腿脚连在主体上。")
-        if motion.key != "jump" and not np.array_equal(rgba[sole:], reference[sole:]):
+        if not motion.is_transition and motion.key != "jump" and not np.array_equal(rgba[sole:], reference[sole:]):
             raise GenerationError(f"第{i}帧脚底偏移，请保持鞋子和地面接触位置与待机一致。")
+        if reaches:
+            if not np.array_equal(rgba[brow, crown], reference[brow, crown]):
+                raise GenerationError(f"第{i}帧坐姿头部跳动。抬手时保持头发、眉眼和头部比例不变。")
+            if not np.array_equal(rgba[lap:], reference[lap:]):
+                raise GenerationError(f"第{i}帧坐姿底部变化。保持坐骨、裙摆和膝下的小腿固定。")
         if rocking:
             current = axis(mask)
             head, shoulder = current - neutral
@@ -160,16 +197,18 @@ def validate_motion(motion, frames):
         raise GenerationError("抱膝摇晃缺少左右侧倾，请从坐姿分别向两侧小幅摇动再复位。")
 
 
-def face_detail(frames, *, shoulders=False):
+def face_detail(frames, *, shoulders=False, seated_hands=False):
     # Full-body thumbnails are too small to tell a fingertip on the bridge
     # of the glasses from one on the lips. Keep one crop for all four poses.
     from .motion_frames import landmarks
     top, floor, center, *_ = landmarks(frames[0])
-    radius = round((floor - top) * (.36 if shoulders else .224))
-    x, y = round(center), round(top + (floor-top)*(.42 if shoulders else .315))
+    radius = round((floor - top) * (.36 if shoulders or seated_hands else .224))
+    x, y = round(center), round(top + (floor-top)*(.42 if shoulders or seated_hands else .315))
     sheet = Image.new("RGBA", (radius * 4, (radius + 12) * 4))
     draw = ImageDraw.Draw(sheet)
     numbers = (1, 5, 12, 16) if shoulders else (1, 6, 8, 9)
+    if seated_hands:
+        numbers = (1, 3, 5, 8)
     for i, number in enumerate(numbers):
         crop = frames[number-1].crop((x-radius, y-radius, x+radius, y+radius))
         offset = i % 2 * radius*2, i // 2 * (radius+12)*2
@@ -208,7 +247,7 @@ def inspect_art(provider, criteria, references, frames):
         measurement = (" 帧号按每行四格、从左到右再换行读取。"
                        f"实际画布高度为{frames[0].height}像素，按F01到F{len(frames):02}量得轮廓顶端纵坐标为"
                        + "、".join(str(box[1]) for box in boxes) + "。请结合实际轮廓判断位移，不把换行误作动作跳变。")
-    if len(frames) == POSTURE_COUNT:
+    if len(frames) > 1 and POSTURE_REVIEW in criteria.partition(" 用户调整：")[0]:
         try:
             measurement += posture_measurements(frames)
         except GenerationError as error:
@@ -231,6 +270,9 @@ def inspect_art(provider, criteria, references, frames):
     if len(frames) == GESTURE_COUNT and "抱膝摇晃" in criteria:
         content.append({"type": "text", "text": "以下是同一动作的头颈与肩部放大图，依次为起点、左倾、右倾、复位。请特别核对肩袖与衣领。"})
         content.append({"type": "image_url", "image_url": {"url": face_detail(frames, shoulders=True)}})
+    elif len(frames) == GESTURE_COUNT and "坐姿手势近景" in criteria:
+        content.append({"type": "text", "text": "坐姿手势近景，依次为F01、F03、F05、F08，请检查肩、肘、手指与动作接触点。"})
+        content.append({"type": "image_url", "image_url": {"url": face_detail(frames, seated_hands=True)}})
     elif len(frames) == GESTURE_COUNT and any(word in criteria for word in ("推眼镜", "惊讶", "嘟嘴", "飞吻")):
         content.append({"type": "text", "text": "以下是上面同一成品的面部放大图，用于核对指尖接触和表情。"
                         "按格下方的原始帧号定位。只在动作顶点要求接触，起手、收手会经过其他位置。以手指最上端为指尖，不要误认指根或指节。"})

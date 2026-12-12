@@ -7,11 +7,11 @@ from uuid import uuid4
 
 from PIL import Image
 
-from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT
+from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
-from .outfit_frames import OutfitSweep, ribbon_guide
-from .prompts import motion_prompt, portrait_prompt, transform_prompt
+from .outfit_frames import OutfitReview, OutfitSweep
+from .prompts import motion_prompt, portrait_prompt
 from .review import inspect_art, motion_criteria, validate_motion
 from .seedream import GenerationError, data_uri, generate
 from .store import ORIGINAL_OUTFIT, write_json
@@ -186,28 +186,15 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
     before, after = project.portrait(source), project.portrait(target)
     if cancelled.is_set():
         raise Stopped("已取消生成变装过程。")
+    progress("正在本地合成换装，核对两套立绘……")
     with Image.open(before) as first, Image.open(after) as last:
-        sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"))
-    images = [data_uri(p.read_bytes(), "png") for p in (before, after)]
-    images.append(jpeg_uri(ribbon_guide()))
-    progress("正在按两套形象的画风生成 9 张绸带原画……")
-
-    def render(raw):
-        tiles = atlas_tiles(raw, (3, 3), ribbon=True)
-        frames = list(sweep.frames(tiles))
-        with Image.open(before) as a, Image.open(after) as b:
-            frames[0], frames[-1] = a.convert("RGBA"), b.convert("RGBA")
-        return frames
-
-    frames, review = reviewed_frames(provider, transform_prompt(note), images,
-                                     "参考图1和2是两套独立形象，脸、眼镜和发型允许不同。"
-                                     "逐格检查起点、终点和从鞋到头的绸带换装。允许过渡时叠色，检查明显残臂、黑底、分身或整个人跳位。用户调整：" + note,
-                                     images[:2], render, progress, cancelled)
+        sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"), note)
+    review = OutfitReview(sweep)
     version = uuid4().hex
     work = root / f".{version}.building"
     work.mkdir(parents=True)
     try:
-        for index, frame in enumerate(frames, 1):
+        for index, frame in enumerate(sweep.frames(), 1):
             if cancelled.is_set():
                 raise Stopped("已取消生成变装过程。")
             path = work / f"f{index:02}.png"
@@ -215,9 +202,13 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
                 copyfile(before if index == 1 else after, path)
             else:
                 save_png(frame, path)
+            with Image.open(path) as saved:
+                review.check(saved)
+            progress(f"本地换装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
         if cancelled.is_set():
             raise Stopped("已取消生成变装过程。")
-        write_json(work / "generation.json", {"note": note, "model": provider.model, "count": TRANSFORM_COUNT, "review": review})
+        write_json(work / "generation.json", {"note": note, "model": "local-outfit-sweep", "count": TRANSFORM_COUNT,
+                                              "frame_ms": TRANSFORM_FRAME_MS, "review": review.result()})
         work.replace(root / version)
         write_json(root / "active.json", {"version": version})
     finally:

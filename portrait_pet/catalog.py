@@ -5,15 +5,15 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 FRAME_MS = 90
 GESTURE_COUNT = 16
 GESTURE_FRAME_MS = FRAME_MS
+SEATED_REACHES = ("sit_heart", "sit_glasses", "sit_chin")
 LEGACY_GESTURE_COUNT = 32
-POSTURE_FRAME_MS = 40
-POSTURE_COUNT = 40
+POSTURE_FRAME_MS = FRAME_MS
+POSTURE_COUNT = 16
+LEGACY_POSTURE_COUNT = 40
 IDLE_FRAME_MS = 160
 IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
 TRANSFORM_COUNT = 25
-# Nine intermediate drawings in a 3 × 3 sheet, between the two original portraits.
-TRANSFORM_KEYS = tuple(round(i * (TRANSFORM_COUNT - 1) / 10) for i in range(1, 10))
 BASE_SIZE = 240
 MEAN_INTERVALS = {"action": 29, "posture": 135, "outfit": 300}
 INTERVAL_LIMITS = (1, 86400)
@@ -65,11 +65,14 @@ class Motion:
     @property
     def keyframes(self):
         if self.is_transition:
-            # One and two thirds of the displacement, after easing.
-            return (0, 15, 24, self.count - 1)
+            # Preserve the contact, recovery and seated drawings on reversal.
+            down = (0, 2, 4, 6, 8, 10, 12, 14, 15)
+            if self.key == "sit2stand":
+                return tuple(self.count - 1 - i for i in reversed(down))
+            return down
         if self.is_idle:
             return ()
-        if self.key in ("stretch", "jump", "cheer", "wave", "sit_wave"):
+        if self.key in ("stretch", "jump", "cheer", "wave", "sit_wave", *SEATED_REACHES):
             # Direct drawings for large arm travel, including the wrist turn.
             return tuple(range(9))
         if self.key == "kiss":
@@ -89,10 +92,9 @@ class Motion:
         return GESTURE_FRAME_MS
 
     def interval_for(self, count):
-        # Retain the original speed when browsing pre-1.2.6 transitions
-        # or the denser gestures saved by 1.2.6.
-        if count == 16:
-            return FRAME_MS
+        # Keep denser clips at their original playback rate.
+        if self.is_transition and count == LEGACY_POSTURE_COUNT:
+            return 40
         if count == LEGACY_GESTURE_COUNT and not self.is_idle and not self.is_transition:
             if self.key == "sit_doze":
                 return 80
@@ -106,9 +108,9 @@ MOTIONS = (
     Motion("idle_sit", "坐姿待机", "待机与切换", 48, "侧坐在地面上，双膝与鞋尖一起朝画面左前方，轻微呼吸与眨眼；首尾姿态一致。",
            "双手抱膝，臀部和鞋尖固定，胸肩轻微起伏，每轮分开轻眨两次眼。"),
     Motion("stand2sit", "站立 → 坐下", "待机与切换", POSTURE_COUNT, "从自然站立缓缓下蹲，最后侧坐在地面并抱膝。",
-           "先屈膝再降低髋部，手臂逐渐抱膝，坐稳时连续两帧减小位移。"),
+           "先前倾屈膝，髋向后沉入深蹲，转膝时单手撑地，臀部着地后收手抱膝。"),
     Motion("sit2stand", "坐姿 → 站起", "待机与切换", POSTURE_COUNT, "从侧坐抱膝姿势缓缓起身，最后自然站立。",
-           "先前倾支撑，再逐步伸膝抬髋，接近站直时缓缓收势。"),
+           "松开膝盖，单手撑地抬髋，重心前移到脚掌上方，深蹲转半蹲，伸膝后站稳。"),
     Motion("jump", "跳跃", "站立动作", GESTURE_COUNT, "自然站立，屈膝蓄力，向上轻跳，双脚着地，恢复站立。",
            "蓄力时膝盖逐渐弯曲，离地后沿同一弧线升降，落地先屈膝再站稳。"),
     Motion("nod", "点头", "站立动作", GESTURE_COUNT, "保持站立，小幅低头点头再复位，肩膀和脚底稳定。",
@@ -143,8 +145,8 @@ MOTIONS = (
            "坐稳并保持肩膀平稳，抬手后仅用腕部左右轻摆，再缓缓放回。"),
     Motion("sit_clap", "鼓掌", "坐姿动作", GESTURE_COUNT, "保持坐姿，双手在胸前合拢又分开两次，随后放回膝盖。",
            "合掌和分掌都画出中间位置，两手接触时短暂停留。"),
-    Motion("sit_chin", "托腮", "坐姿动作", GESTURE_COUNT, "肘搭膝盖，手掌撑住下巴，头微偏，稍停后松手回到侧坐待机。",
-           "先把手肘落到膝上，再让脸颊逐渐靠向手掌，松手时逆向回正。"),
+    Motion("sit_chin", "托腮", "坐姿动作", GESTURE_COUNT, "肘搭膝盖，手掌沿短弧托住脸颊，稍停后松手回到侧坐待机。",
+           "先稳住肘部，再让掌心靠近脸颊，头与视线保持稳定，松手时原路放下。"),
 )
 MOTION_BY_KEY = {motion.key: motion for motion in MOTIONS}
 

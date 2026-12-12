@@ -86,9 +86,21 @@ class FramePlayer(QWidget):
                 self.timeline.setCurrentRow(0)
         if self.isVisible():
             self.start_thumbnails()
-        for action in (self.play, self.previous, self.next, self.zoom):
-            action.setEnabled(bool(frames))
+        self.refresh_controls()
         self.render_frame(0)
+
+    def set_loading(self, message="", *, waiting=False):
+        if message:
+            self.pause()
+        self.preview.set_loading(message, waiting=waiting)
+        if self.enlarged:
+            self.enlarged.set_loading(message, waiting=waiting)
+        self.refresh_controls()
+
+    def refresh_controls(self):
+        self.timeline.setEnabled(not self.preview.loading)
+        for action in (self.play, self.previous, self.next, self.zoom):
+            action.setEnabled(bool(self.frames and not self.preview.loading))
 
     def start_thumbnails(self):
         if not self.frames or self.thumbnails_ready or self.thumbnail_job:
@@ -188,7 +200,8 @@ class FramePlayer(QWidget):
                 self.pause()
         if kind not in (QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride):
             return False
-        if not self.frames or not self.isVisible() or not isinstance(target, QWidget) or target.window() is not self.window():
+        if (not self.frames or self.preview.loading or not self.isVisible()
+                or not isinstance(target, QWidget) or target.window() is not self.window()):
             return False
         key = event.key()
         keypad = bool(event.modifiers() & Qt.KeypadModifier)

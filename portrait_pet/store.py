@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import (INTERVAL_LIMITS, LEGACY_GESTURE_COUNT, MEAN_INTERVALS,
+from .catalog import (INTERVAL_LIMITS, LEGACY_GESTURE_COUNT, LEGACY_POSTURE_COUNT, MEAN_INTERVALS,
                       MOTION_BY_KEY, TRANSFORM_COUNT, generation_order)
 
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
@@ -312,7 +312,7 @@ class Project:
         clip = folder / version
         if motion.is_idle:
             return numbered_frames(clip, motion.count)
-        supported = (motion.count, 16 if motion.is_transition else LEGACY_GESTURE_COUNT)
+        supported = (motion.count, LEGACY_POSTURE_COUNT if motion.is_transition else LEGACY_GESTURE_COUNT)
         info = read_json(clip / "generation.json")
         if "count" not in info:
             if "frame_ms" in info:

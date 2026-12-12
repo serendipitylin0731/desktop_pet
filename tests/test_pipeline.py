@@ -34,18 +34,6 @@ def render_fixture(grid=1, missing=None, background="#f92be3"):
     return out.getvalue()
 
 
-def ribbon_fixture(missing=None):
-    atlas = Image.new("RGB", (810, 810), "#ff00ff")
-    draw = ImageDraw.Draw(atlas)
-    for i in range(9):
-        if i != missing:
-            x, y = i % 3 * 270 + 30, i // 3 * 270 + 135
-            draw.polygon([(x, y-7), (x+90, y+i), (x+206, y-4), (x+110, y+13)], fill="#ccaa75")
-    buf = BytesIO()
-    atlas.save(buf, "PNG")
-    return buf.getvalue()
-
-
 def idle_pair_fixture():
     sheet = Image.new("RGB", (800, 800), "#ff00ff")
     draw = ImageDraw.Draw(sheet)
@@ -196,7 +184,7 @@ class PipelineTest(unittest.TestCase):
             if motion.is_idle:
                 self.check_idle_cycle(frames)
             else:
-                layout = {"stand2sit": "四张关键姿势", "stretch": "九张连续抬臂原画"}
+                layout = {"stretch": "九张连续抬臂原画"}
                 self.assertIn(layout.get(key, "九张关键姿势"), prompt)
                 self.assertEqual(frames[0].read_bytes(), before.read_bytes())
                 self.assertEqual(frames[-1].read_bytes(), after.read_bytes())
@@ -209,19 +197,24 @@ class PipelineTest(unittest.TestCase):
                     self.assertEqual(frames[2].read_bytes(), frames[-3].read_bytes())
                 else:
                     self.assertGreater(len({path.read_bytes() for path in frames}), 3)
-        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture()) as api:
-            make_transform(self.project, first, next_version, self.config, "保留微笑", lambda _: None, self.cancelled)
-        self.assertEqual(api.call_count, 1)
+        with patch("portrait_pet.workflow.generate") as api, patch("portrait_pet.workflow.inspect_art") as reviewer:
+            make_transform(self.project, first, next_version, None, "薄荷青 轻柔", lambda _: None, self.cancelled)
+        api.assert_not_called()
+        reviewer.assert_not_called()
         transformed = self.project.transform_paths(first, next_version)
         self.assertEqual(len(transformed), TRANSFORM_COUNT)
-        base = np.asarray(Image.open(self.project.portrait(first)))
+        self.assertEqual(transformed[0].read_bytes(), self.project.portrait(first).read_bytes())
+        self.assertEqual(transformed[-1].read_bytes(), self.project.portrait(next_version).read_bytes())
+        with Image.open(self.project.portrait(first)) as image:
+            base = np.array(image)
         for path in transformed[1:9]:
             with Image.open(path) as frame:
                 np.testing.assert_array_equal(np.asarray(frame)[:250], base[:250])
-        prompt = api.call_args.args[1]
-        self.assertIn(f"{1000 / TRANSFORM_FRAME_MS:.1f} 帧/秒", prompt)
-        self.assertIn(f"{TRANSFORM_COUNT * TRANSFORM_FRAME_MS / 1000:.2f} 秒", prompt)
-        self.assertIn("保留微笑", prompt)
+        info = json.loads((transformed[0].parent / "generation.json").read_text(encoding="utf-8"))
+        self.assertEqual(info["note"], "薄荷青 轻柔")
+        self.assertEqual(info["frame_ms"], TRANSFORM_FRAME_MS)
+        self.assertTrue(info["review"]["passed"])
+        self.assertEqual(info["review"]["frames_checked"], TRANSFORM_COUNT)
         self.project.data["approved"] = next_version
         self.project.save()
         reloaded = self.library.lookup(self.project.id)
@@ -246,16 +239,53 @@ class PipelineTest(unittest.TestCase):
         drawings = [pose(30, 128, 128), pose(45, 145, 151), pose(62, 152, 158), pose(78, 140, 98)]
         for key, poses in (("stand2sit", drawings), ("sit2stand", drawings[::-1])):
             frames = list(posture_frames(MOTION_BY_KEY[key], poses))
-            self.assertEqual(len(frames), 40)
+            self.assertEqual(len(frames), 16)
             self.assertIs(frames[0], poses[0])
             self.assertIs(frames[-1], poses[-1])
             track = np.stack([landmarks(f) for f in frames])
-            self.assertLessEqual(np.abs(np.diff(track[:, 0])).max(), 3)
-            self.assertLessEqual(np.abs(np.diff(track[:, 3:].mean(axis=1))).max(), 3)
+            self.assertLessEqual(np.abs(np.diff(track[:, 0])).max(), 6)
+            self.assertLessEqual(np.abs(np.diff(track[:, 3])).max(), 5)
             self.assertIn("鞋底", posture_measurements(frames))
-            frames[18] = drawings[2]
+            frames[8] = drawings[2]
             with self.assertRaisesRegex(GenerationError, "突跳"):
                 posture_measurements(frames)
+
+    def test_posture_guides_transfer_weight_and_reverse_the_same_nine_poses(self):
+        from scripts.draw_pose_guides import figure, motion_pose
+        from portrait_pet.motion_frames import key_pose_frames, landmarks
+        from portrait_pet.prompts import motion_prompt
+        from portrait_pet.review import validate_motion
+
+        down, up = MOTION_BY_KEY["stand2sit"], MOTION_BY_KEY["sit2stand"]
+        self.assertEqual(down.keyframes, (0, 2, 4, 6, 8, 10, 12, 14, 15))
+        self.assertEqual(up.keyframes, tuple(15-i for i in reversed(down.keyframes)))
+        guides = [motion_pose(down.key, i) for i in range(9)]
+        self.assertEqual(guides[::-1], [motion_pose(up.key, i) for i in range(9)])
+        standing, squat, braced, seated = (guides[i][0] for i in (0, 3, 5, 8))
+        self.assertLess(squat["head"][0], standing["head"][0])
+        self.assertGreater(squat["hip"][0], standing["hip"][0])
+        self.assertLess(squat["kl"][1] - squat["hip"][1], 10)
+        self.assertLess(braced["hip"][1], seated["hip"][1])
+        self.assertAlmostEqual(braced["hr"][1], braced["fr"][1], delta=3)
+        for motion, sequence in ((down, guides), (up, guides[::-1])):
+            self.assertEqual((motion.count, motion.frame_ms), (16, 90))
+            prompt = motion_prompt(motion, "")
+            self.assertIn("第九格复制图3", prompt)
+            self.assertIn("深蹲", prompt)
+            drawings = [figure(*guide) for guide in sequence]
+            frames = list(key_pose_frames(motion, drawings, drawings[0], drawings[-1]))
+            validate_motion(motion, frames)
+            with self.assertRaisesRegex(GenerationError, "起止姿势"):
+                validate_motion(motion, frames[::-1])
+            with self.assertRaisesRegex(GenerationError, "起止姿势"):
+                validate_motion(motion, [drawings[0]] * 16)
+            self.assertIs(frames[0], drawings[0])
+            self.assertIs(frames[-1], drawings[-1])
+            track = np.stack([landmarks(f) for f in frames])
+            self.assertLessEqual(np.abs(np.diff(track[:, 3])).max(), 6)
+            self.assertLessEqual(np.abs(np.diff(track[:, 1])).max(), 2)
+            with self.assertRaisesRegex(GenerationError, "九格"):
+                list(key_pose_frames(motion, drawings[:-1], drawings[0], drawings[-1]))
 
     def test_legacy_clips_keep_their_timing_and_incomplete_new_clips_stay_unavailable(self):
         sprite, version = "a"*32, "b"*32
@@ -344,6 +374,56 @@ class PipelineTest(unittest.TestCase):
                     self.assertEqual(inspect_art(self.config, motion_criteria(motion), [], frames), [])
                     api.assert_called_once()
 
+    def test_seated_hand_drawings_hold_contact_and_lock_head_and_lap(self):
+        from portrait_pet.motion_frames import constrain_pose, gesture_frames
+        from portrait_pet.prompts import motion_prompt
+        from portrait_pet.review import validate_motion
+        base = Image.new("RGBA", (224, 224))
+        draw = ImageDraw.Draw(base)
+        draw.ellipse((59, 12, 165, 110), fill="#543332")
+        draw.rectangle((53, 87, 171, 209), fill="#386666")
+        for key in ("sit_heart", "sit_glasses", "sit_chin", "sit_wave"):
+            with self.subTest(action=key):
+                motion = MOTION_BY_KEY[key]
+                self.assertEqual(motion.keyframes, tuple(range(9)))
+                self.assertIn("3列3行", motion_prompt(motion, ""))
+                poses = [base]
+                for tile in range(1, 9):
+                    drawn = base.copy()
+                    d = ImageDraw.Draw(drawn)
+                    d.rectangle((90, 35, 125, 45), fill="red")
+                    d.rectangle((90, 170, 125, 180), fill="red")
+                    d.rectangle((128, 128-tile, 142, 138-tile), fill="#ffbb99")
+                    poses.append(constrain_pose(drawn, base, key, False, tile=tile))
+                frames = list(gesture_frames(motion, poses))
+                validate_motion(motion, frames)
+                self.assertTrue(all(f.getpixel((100, 40)) == base.getpixel((100, 40))
+                                    and f.getpixel((100, 176)) == base.getpixel((100, 176)) for f in frames))
+                if key != "sit_wave":
+                    self.assertIs(frames[7], frames[8])
+                    self.assertEqual(frames[:8], frames[15:7:-1])
+                frames[2] = drawn
+                with self.assertRaisesRegex(GenerationError, "头部跳动"):
+                    validate_motion(motion, frames)
+
+    def test_lift_removes_idle_fingers_and_aligns_exposed_knee(self):
+        from portrait_pet.motion_frames import constrain_pose, order_seated_reach
+        base = Image.new("RGBA", (256, 256))
+        draw = ImageDraw.Draw(base)
+        draw.rectangle((68, 18, 188, 218), fill="#244466")
+        draw.rectangle((75, 146, 108, 161), fill="#ffccaa")
+        raised = base.copy()
+        draw = ImageDraw.Draw(raised)
+        draw.rectangle((49, 134, 188, 180), fill="#244466")
+        pose = constrain_pose(raised, base, "sit_heart", False, tile=7)
+        # The old feather left a second, translucent hand at the knee.
+        self.assertEqual(pose.getpixel((98, 158)), (36, 68, 102, 255))
+        self.assertEqual(pose.getpixel((60, 165))[3], 0)
+        self.assertEqual(pose.getpixel((69, 165))[3], 255)
+        drawings = [Image.new("RGBA", base.size, (n, 60, 90, 255)) for n in (0, 45, 140, 78, 200)]
+        self.assertEqual([im.getpixel((128, 128))[0] for im in order_seated_reach(drawings)],
+                         [0, 45, 78, 140, 200])
+
     def test_wave_keeps_hand_at_chest_and_replays_only_whole_drawings(self):
         from portrait_pet.motion_frames import constrain_pose, gesture_frames
         base = Image.new("RGBA", (192, 192))
@@ -418,15 +498,24 @@ class PipelineTest(unittest.TestCase):
             out = self.project.portrait(v)
             out.parent.mkdir(parents=True)
             portrait_image(render_fixture()).save(out)
-        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture(missing=4)):
-            with self.assertRaises(GenerationError):
-                make_transform(self.project, a, b, self.config, "", lambda _: None, self.cancelled)
+        first = portrait_image(render_fixture())
+        with patch("portrait_pet.workflow.OutfitSweep.frames", return_value=[first]):
+            with self.assertRaisesRegex(GenerationError, "不完整"):
+                make_transform(self.project, a, b, None, "", lambda _: None, self.cancelled)
+        broken = first.copy()
+        ImageDraw.Draw(broken).rectangle((300, 120, 350, 180), fill=(0, 0, 0, 0))
+        with patch("portrait_pet.workflow.OutfitSweep.frames", return_value=[first, broken]):
+            with self.assertRaisesRegex(GenerationError, "第2帧"):
+                make_transform(self.project, a, b, None, "", lambda _: None, self.cancelled)
+        with self.assertRaises(Stopped):
+            make_transform(self.project, a, b, None, "", lambda _: self.cancelled.set(), self.cancelled)
         self.assertEqual(self.project.transform_paths(a, b), frames)
+        self.assertEqual(set(root.iterdir()), {folder, root / "active.json"})
         write_json(folder / "generation.json", {"count": TRANSFORM_COUNT})
         self.assertEqual(self.project.transform_paths(a, b), [])
 
     def test_transform_changes_head_shape_and_optional_features(self):
-        from portrait_pet.outfit_frames import OutfitSweep
+        from portrait_pet.outfit_frames import OutfitReview, OutfitSweep
         before = Image.new("RGBA", (640, 640))
         draw = ImageDraw.Draw(before)
         draw.rectangle((240, 230, 400, 594), fill="#40815d")
@@ -440,8 +529,13 @@ class PipelineTest(unittest.TestCase):
         draw.ellipse((209, 85, 431, 290), fill="#f8c392")
         draw.arc((268, 165, 296, 195), 15, 165, fill="black", width=3)
         draw.polygon([(315, 125), (395, 142), (344, 216)], fill="#453543")
-        tiles = atlas_tiles(ribbon_fixture(), (3, 3), ribbon=True)
-        frames = list(OutfitSweep(before, after).frames(tiles))
+        sweep = OutfitSweep(before, after)
+        review = OutfitReview(sweep)
+        frames = list(sweep.frames())
+        self.assertEqual(len(frames), TRANSFORM_COUNT)
+        for frame in frames:
+            review.check(frame)
+        self.assertTrue(review.result()["passed"])
         face = (200, 80, 440, 225)
         origin, target = (im.crop(face).tobytes() for im in (before, after))
         self.assertNotEqual(origin, target)
@@ -453,6 +547,50 @@ class PipelineTest(unittest.TestCase):
         self.assertGreater(len({im.crop(inner_face).tobytes() for im in frames}), 3)
         self.assertEqual(frames[0].tobytes(), before.tobytes())
         self.assertEqual(frames[-1].tobytes(), after.tobytes())
+
+        # All opaque face pixels move through the same color mixture. The
+        # lenses can fade, but they cannot drift relative to the original eyes.
+        original = np.array(before.crop(inner_face), dtype=np.float32)
+        target = np.array(after.crop(inner_face), dtype=np.float32)
+        for frame, opacity in zip(frames, sweep.weights[:, 170] / 255):
+            actual = np.asarray(frame.crop(inner_face))
+            np.testing.assert_allclose(actual, original*(1-opacity) + target*opacity, atol=1)
+        self.assertEqual(frames[6].crop((230, 555, 410, 594)).tobytes(), after.crop((230, 555, 410, 594)).tobytes())
+
+    def test_transform_effects_are_deterministic_and_outside_both_silhouettes(self):
+        from portrait_pet.outfit_frames import OutfitReview, OutfitSweep, effect_style
+        image = Image.new("RGBA", (200, 220))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((70, 80, 130, 205), fill="seagreen")
+        draw.ellipse((55, 20, 145, 108), fill="peachpuff")
+        quiet = list(OutfitSweep(image, image, "无特效").frames())
+        self.assertTrue(all(f.tobytes() == image.tobytes() for f in quiet))
+        self.assertEqual(effect_style("#987654轻柔")[0], (152, 118, 84))
+        self.assertLess(effect_style("轻柔")[1], effect_style("明亮")[1])
+        self.assertNotEqual(effect_style("薄荷青")[0], effect_style("玫瑰粉")[0])
+        sweep = OutfitSweep(image, image, "银白")
+        review = OutfitReview(sweep)
+        a = list(sweep.frames())
+        b = list(OutfitSweep(image, image, "银白").frames())
+        self.assertEqual([f.tobytes() for f in a], [f.tobytes() for f in b])
+        self.assertNotEqual(a[10].tobytes(), image.tobytes())
+        solid = np.asarray(image)[:, :, 3] > 0
+        for frame in a:
+            review.check(frame)
+            np.testing.assert_array_equal(np.asarray(frame)[solid], np.asarray(image)[solid])
+        self.assertTrue(review.result()["passed"])
+        review = OutfitReview(sweep)
+        review.check(a[0])
+        stray = a[1].copy()
+        stray.putpixel((4, 186), (255, 255, 255, 255))
+        with self.assertRaisesRegex(GenerationError, "光效越界"):
+            review.check(stray)
+        with self.assertRaisesRegex(GenerationError, "缺少完整人物"):
+            OutfitSweep(image, Image.new("RGBA", image.size))
+        broken = image.copy()
+        ImageDraw.Draw(broken).rectangle((0, 102, 199, 115), fill=(0, 0, 0, 0))
+        with self.assertRaisesRegex(GenerationError, "轮廓分离"):
+            OutfitSweep(image, broken)
 
     def check_idle_cycle(self, paths):
         frames = []
@@ -516,7 +654,7 @@ class PipelineTest(unittest.TestCase):
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
         self.assertEqual(len(MOTIONS), 22)
-        self.assertEqual(sum(m.count for m in MOTIONS), 464)
+        self.assertEqual(sum(m.count for m in MOTIONS), 416)
         for motion in MOTIONS:
             self.assertEqual(len(geometry[motion.key]), 1 if motion.is_idle else len(motion.keyframes) or motion.count)
             self.assertTrue((ASSETS / "poses" / f"{motion.key}-1.jpg").is_file())

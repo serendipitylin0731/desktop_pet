@@ -21,7 +21,7 @@ from .seedream import DEFAULT_MODELS, DEFAULT_REVIEW_MODEL, Provider, environmen
 from .store import ORIGINAL_OUTFIT, read_json, write_json
 from .theme import apply_theme
 from .wardrobe import WardrobePage
-from .widgets import Artboard, GenerationSpinner, button, combo, horizontal, label
+from .widgets import Artboard, button, combo, horizontal, label
 from .worker import Worker
 from .workflow import Stopped, audit_sitting_anchor, make_motion, make_portrait, make_transform
 
@@ -30,7 +30,7 @@ STAGES = ("衣柜", "动作", "部署")
 
 
 class Studio(QMainWindow):
-    motion_started = Signal(str)
+    motion_started = Signal(str, str)
     motion_saved = Signal(str)
     variant_ready = Signal(str, str)
 
@@ -94,7 +94,6 @@ class Studio(QMainWindow):
         self.status_text = label("", "footer", wrap=True)
         self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.status_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.spinner = GenerationSpinner()
         feedback = label("问题反馈：serendipity_lin@sjtu.edu.cn", "footer")
         feedback.setTextInteractionFlags(Qt.TextSelectableByMouse)
         footer_layout.addWidget(feedback)
@@ -102,7 +101,7 @@ class Studio(QMainWindow):
         self.notice = QWidget()
         self.deploy_stop = button("停止生成", self.cancel_job, "quiet")
         self.deploy_stop.hide()
-        notice_layout = horizontal(self.spinner, self.status_text, self.deploy_stop)
+        notice_layout = horizontal(self.status_text)
         notice_layout.setContentsMargins(20, 3, 16, 3)
         self.notice.setLayout(notice_layout)
         layout.insertWidget(1, self.notice)
@@ -158,7 +157,7 @@ class Studio(QMainWindow):
             scroll = QScrollArea()
             scroll.setFrameShape(QFrame.NoFrame)
             scroll.setWidgetResizable(True)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded if page_type is MotionPage else Qt.ScrollBarAlwaysOff)
             scroll.setWidget(stage)
             self.stack.addWidget(scroll)
         content.addWidget(self.stack, 1)
@@ -316,7 +315,7 @@ class Studio(QMainWindow):
             self.grip.setVisible(not self.isMaximized())
 
     def status(self, message, error=False):
-        self.notice.setVisible(bool(message) and (error or self.busy))
+        self.notice.setVisible(bool(message) and error)
         self.status_text.setObjectName("message" if error else "footer")
         self.status_text.setText(message)
         style = self.status_text.style()
@@ -526,7 +525,9 @@ class Studio(QMainWindow):
         outfit_id = self.wardrobe_page.selected_id()
         p.select_outfit_version(outfit_id, version)
         self.outfit_updated(outfit_id)
-        if outfit_id == ORIGINAL_OUTFIT and not p.motion_notes():
+        if self.wardrobe_page.missing_pairs:
+            self.wardrobe_page.tabs.setCurrentIndex(1)
+        elif outfit_id == ORIGINAL_OUTFIT and not p.motion_notes():
             self.set_stage(1)
         self.status("已选用立绘。")
 
@@ -540,20 +541,20 @@ class Studio(QMainWindow):
         if not keys or not self.check_provider():
             return
         provider = self.provider
-        self.prepare_queue(keys)
+        self.prepare_queue({key: {outfit.sprite} for key in keys})
         self.set_stage(1)
         self.motion_page.tree.setCurrentItem(self.motion_page.items[keys[0]])
         self.start_job(lambda progress, cancelled: self.generate_clips(
             p, provider, [outfit], keys, notes, set(), progress, cancelled, sync=True),
             lambda count: self.status(f"「{outfit.name}」已同步 {count} 个动作。"), self.portrait_page.sync)
 
-    def prepare_queue(self, keys):
-        if not keys:
+    def prepare_queue(self, pending):
+        if not pending:
             return
         if 1 in self.pending_pages:
             self.motion_page.set_project()
             self.pending_pages.remove(1)
-        self.motion_page.queue_motions(keys)
+        self.motion_page.queue_motions(pending)
 
     def generate_clips(self, project, provider, outfits, keys, notes, revise, progress, cancelled, *, sync=False):
         count = 0
@@ -570,20 +571,22 @@ class Studio(QMainWindow):
                 if verified:
                     write_json(info_path, {**info, "pose_standard": "side-left", "review": verified})
                 else:
+                    self.motion_started.emit("idle_sit", outfit.sprite)
                     saved_note = project.motion_notes().get("idle_sit", "")
                     version = make_motion(project, outfit.sprite, MOTION_BY_KEY["idle_sit"], provider, saved_note, progress, cancelled)
                     project.select_motion("idle_sit", version, outfit.sprite)
                     self.variant_ready.emit("idle_sit", outfit.sprite)
+                    self.motion_saved.emit("idle_sit")
                     if sync:
                         keys = project.motion_sync_plan(outfit.sprite, notes)
         for key in keys:
-            self.motion_started.emit(key)
             revisions = {}
             for outfit in outfits:
                 if cancelled.is_set():
                     raise Stopped("已停止。已完成的动作已保存。")
                 if key not in revise and project.motion_paths(key, outfit.sprite):
                     continue
+                self.motion_started.emit(key, outfit.sprite)
                 motion = MOTION_BY_KEY[key]
                 def report(message):
                     progress(f"{outfit.name} · {message}")
@@ -620,7 +623,8 @@ class Studio(QMainWindow):
             self.status("每个动作的调整提示词请控制在 300 字以内。", True)
             return
         provider = self.provider
-        self.prepare_queue(plan)
+        self.prepare_queue({key: {sprite for sprite, ready in coverage.items() if key in revise or key not in ready}
+                            for key in plan})
         self.start_job(lambda progress, cancelled: self.generate_clips(
             p, provider, outfits, plan, drafts, revise, progress, cancelled),
             lambda count: self.status(f"已完成 {count} 组服装动作。"), trigger or (page.batch if batch else page.submit))
@@ -643,12 +647,9 @@ class Studio(QMainWindow):
         if len(note) > 300:
             self.status("变装提示词请控制在 300 字以内。", True)
             return
-        if not self.check_provider():
-            return
-        provider = self.provider
 
         def task(progress, cancelled):
-            return make_transform(p, source, target, provider, note, progress, cancelled)
+            return make_transform(p, source, target, None, note, progress, cancelled)
 
         def done(_):
             self.wardrobe_page.change_pair()
@@ -682,13 +683,23 @@ class Studio(QMainWindow):
         self.worker.finished.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.job_cleanup)
         self.thread.finished.connect(self.thread.deleteLater)
-        self.status("正在准备生成……")
+        self.job_progress("正在准备生成……")
         self.refresh_busy()
         self.thread.start()
 
     def job_progress(self, text):
         if self.worker is not None and not self.worker.cancelled.is_set():
             self.status(text)
+            self.show_progress(text)
+
+    def show_progress(self, text):
+        if self.job_button is self.portrait_page.submit:
+            self.portrait_page.preview.set_loading(text)
+        elif self.job_button is self.wardrobe_page.submit_transform:
+            self.wardrobe_page.player.set_loading(text)
+        else:
+            self.motion_page.progress = text
+            self.motion_page.update_badge()
 
     def job_done(self, value):
         try:
@@ -700,6 +711,7 @@ class Studio(QMainWindow):
         self.status(message, True)
 
     def job_cleanup(self):
+        self.show_progress("")
         self.thread = self.worker = self.callback = self.job_button = None
         if self.pet.project is self.project:
             self.pet.refresh_assets()
@@ -715,11 +727,12 @@ class Studio(QMainWindow):
         if self.worker:
             self.worker.cancelled.set()
             self.refresh_busy()
-            self.status("已请求停止，等待当前生图请求返回。已送出的请求可能计费。")
+            local = self.job_button is self.wardrobe_page.submit_transform
+            message = "正在停止本地合成…" if local else "已请求停止，等待当前生图请求返回。已送出的请求可能计费。"
+            self.status(message)
+            self.show_progress(message)
 
     def refresh_busy(self):
-        self.spinner.setVisible(self.busy)
-        self.notice.setVisible(self.busy or self.status_text.objectName() == "message")
         self.deploy_stop.setVisible(self.busy and self.stack.currentIndex() == 2)
         stopping = bool(self.worker and self.worker.cancelled.is_set())
         self.deploy_stop.setText("正在停止…" if stopping else "停止生成")

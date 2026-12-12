@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .catalog import SEATED_REACHES
 from .seedream import GenerationError
 
 
@@ -60,39 +61,96 @@ def register_pose(candidate, reference, seated, target_top, target_bottom):
 def fixed_lower_fraction(key):
     if key in ("nod", "sit_nod", "sit_doze"):
         return .62
+    if key in (*SEATED_REACHES, "sit_wave"):
+        return .75
     if key.startswith("sit_"):
         return .88
     return .82
 
 
-def constrain_pose(image, base, key, right_hand):
+def align_lap(image, base, top, h):
+    """Fit the exposed knee and jacket to the resting legs before joining them."""
+    # Matching the face cannot align a knee which the artist drew further
+    # forward. Measure both sides immediately below the resting hands.
+    y0, y1 = round(top+.725*h), round(top+.767*h)
+
+    def edges(frame):
+        rows = np.asarray(frame.getchannel("A"))[y0:y1] > 128
+        rows = rows[rows.any(axis=1)]
+        if not len(rows):
+            raise GenerationError("坐姿双膝轮廓缺失。请保持侧坐抱膝，手抬起后露出完整的双腿。")
+        return np.median([rows.argmax(axis=1), frame.width-1-rows[:, ::-1].argmax(axis=1)], axis=1)
+
+    target = edges(base)
+    shift = edges(image) - target
+    span = target[1] - target[0]
+    if span < .16*h or max(abs(shift)) > .19*h:
+        raise GenerationError("坐姿膝盖或下摆偏移过多，请只移动手臂，膝盖与髋部对齐原图。")
+    if max(abs(shift)) < 1:
+        return image
+    start = round(top+.485*h)
+    x = np.arange(image.width, dtype=np.float32)
+    dx = np.interp(x, target, shift).astype(np.float32)
+    y = np.arange(start, y1, dtype=np.float32)[:, None]
+    u = np.clip((y-start) / max(1, y0-start), 0, 1)
+    mx = x + dx * u*u*(3-2*u)
+    pixels = cv2.remap(np.asarray(image.convert("RGBa")), mx,
+                       np.broadcast_to(y, mx.shape), cv2.INTER_LINEAR)
+    result = image.copy()
+    result.paste(Image.frombytes("RGBa", (image.width, y1-start), pixels.tobytes()).convert("RGBA"), (0, start))
+    return result
+
+
+def constrain_pose(image, base, key, right_hand, *, tile=None):
     _, top, _, bottom = base.getbbox()
+    seated_hands = key in (*SEATED_REACHES, "sit_wave")
+    if seated_hands:
+        # Use the opaque silhouette used in review, not antialiasing specks.
+        top, bottom, *_ = landmarks(base)
     h = bottom - top
+    if seated_hands:
+        image = align_lap(image, base, top, h)
     seated = key.startswith("sit_")
     x0, _, x1, _ = head_patch(base, seated)
     yy, xx = np.ogrid[:base.height, :base.width]
     y = (yy - top) / h
     x = (xx - (x0 + x1) / 2) / h
-    weight = np.clip((fixed_lower_fraction(key) - y) / (.09 if seated else .055), 0, 1) * np.ones_like(x)
+    # The retreating fingers can occupy most of the upper knee. A broad
+    # feather here brings back a translucent copy of the idle hands.
+    fade = .022 if seated_hands else .09 if seated else .055
+    weight = np.clip((fixed_lower_fraction(key) - y) / fade, 0, 1) * np.ones_like(x)
     if key == "sit_pout":
         # Keep the eyes open even if the expression sheet includes a blink.
         weight *= np.clip((.13 - abs(x)) / .035, 0, 1) * np.clip((.47 - y) / .03, 0, 1) * np.clip((y - .36) / .025, 0, 1)
-    elif key in ("heart", "sit_heart", "sit_clap"):
+    elif key in ("sit_heart", "sit_glasses", "sit_chin"):
+        # Hold the hair, eyes, hem and seated base on the original drawing.
+        # Open a corridor for a hand only as it arrives at the cheek/bridge.
+        reach = 1 if tile is None else np.clip((tile-2) / 5, 0, 1)
+        torso = np.clip((y - .446) / .022, 0, 1)
+        if key == "sit_glasses":
+            corridor = np.clip((.086 + .46 * (y-.29) - abs(x)) / .024, 0, 1)
+            palm = corridor * np.clip((y - (.46 - .195*reach)) / .018, 0, 1)
+        elif key == "sit_chin":
+            corridor = np.clip((.133 - abs(x-.111)) / .026, 0, 1)
+            palm = corridor * np.clip((y - (.46 - .116*reach)) / .018, 0, 1)
+        else:
+            palm = 0
+        weight *= np.maximum(torso, palm) * np.clip((.425 - abs(x)) / .025, 0, 1)
+    elif key in ("heart", "sit_clap"):
         weight *= np.clip((y - (.43 if seated else .36)) / .035, 0, 1)
     elif key in ("wave", "sit_wave"):
         side = -x if right_hand else x
         # Cover the palm as it crosses the chest, without replacing the
         # opposite arm or eye. Seated hands start further across the lap.
         if seated:
-            limit = .07 - .36 * np.clip((y - .37) / .22, 0, 1)
+            limit = .163 - .54 * np.clip((y - .385) / .19, 0, 1)
         else:
             limit = .07 - .19 * np.clip((y - .29) / .10, 0, 1)
         weight *= np.clip((side - limit) / .05, 0, 1)
-    elif key in ("glasses", "sit_glasses", "kiss"):
-        weight *= np.clip((y - (.23 if seated else .18)) / .035, 0, 1)
-        if not seated:
-            side = -x if right_hand else x
-            weight *= np.clip((side + .13) / .05, 0, 1)
+    elif key in ("glasses", "kiss"):
+        weight *= np.clip((y - .18) / .035, 0, 1)
+        side = -x if right_hand else x
+        weight *= np.clip((side + .13) / .05, 0, 1)
     elif key in ("nod", "sit_nod", "sit_doze"):
         # Fade inside the collar, keeping shoulders and the hands underneath.
         limit = .56 if seated else .47
@@ -178,44 +236,69 @@ def landmarks(image):
     return np.array([top, floor, head.mean(), feet[0], feet[-1]], dtype=np.float32)
 
 
-def align_posture(image, target):
+def align_posture(image, target, hip_shift=0):
     # Translate the head without scaling it. Gradually transfer the correction
     # to the knees and feet so a wide squat cannot become a last-frame slide.
-    top, floor, head, left, right = landmarks(image)
-    y0, y1, cx, x0, x1 = target
+    top, floor, head, left, _ = landmarks(image)
+    y0, y1, cx, x0, _ = target
     y, x = np.indices((image.height, image.width), dtype=np.float32)
     u = np.clip(((y - y0) / (y1 - y0) - .43) / .5, 0, 1)
     weight = u * u * (3 - 2*u)
-    # Limit the compression to keep the inverse map monotone even if the
-    # drawing shows crossed legs.
-    span = max(1, x1 - x0)
-    width = max(.5 * span, span - .8 * (right - left))
-    side = np.clip((x - (x0 + x1)/2) / width + .5, 0, 1)
-    foot_shift = (left - x0) * (1 - side) + (right - x1) * side
-    mx = x + (head - cx) * (1 - weight) + foot_shift * weight
+    # The right edge can suddenly be a supporting palm or hip. Track the
+    # leading shoe at screen left without squeezing the stance to fit a hand.
+    mx = x + (head - cx) * (1 - weight) + (left - x0) * weight - hip_shift * 4*weight*(1 - weight)
     my = y + (top - y0) * (1 - weight) + (floor - y1) * weight
     pixels = cv2.remap(np.asarray(image.convert("RGBa")), mx, my, cv2.INTER_LINEAR)
     return Image.frombytes("RGBa", image.size, pixels.tobytes()).convert("RGBA")
 
 
+def _posture_track(motion, start, end):
+    """Plan head, ground and sole positions separately in standing-to-seated time."""
+    stand, sit = (end, start) if motion.key == "sit2stand" else (start, end)
+    first, last = landmarks(stand), landmarks(sit)
+    t = np.linspace(0, 1, motion.count, dtype=np.float32)
+    if motion.key == "sit2stand":
+        t = t[::-1]
+    # Hinge forward over the knees before transferring the weight to the
+    # supporting hand. Keep the feet planted at the start of the squat.
+    progress = t*t*(3 - 2*t)
+    reach = np.sin(np.pi*t)**2 * (first[1] - first[0])
+    targets = first + progress[:, None] * (last - first)
+    targets[:, 2] -= .035 * reach
+    turn = np.clip((t - .12) / .82, 0, 1)
+    targets[:, 3:] = first[3:] + (turn*turn*(3 - 2*turn))[:, None] * (last[3:] - first[3:])
+    return targets, progress, reach
+
+
 def posture_frames(motion, poses):
-    first, last = landmarks(poses[0]), landmarks(poses[-1])
-    poses = [poses[0], align_posture(poses[1], (2*first + last)/3),
-             align_posture(poses[2], (first + 2*last)/3), poses[-1]]
+    # A four-drawing source can be recovered from frames 1/16/25/40 of a
+    # legacy clip. New sheets explicitly draw the joint changes at nine keys.
+    legacy = len(poses) == 4
+    if legacy:
+        keys = (0, 6, 9, motion.count - 1)
+    elif len(poses) == len(motion.keyframes):
+        keys = motion.keyframes
+    else:
+        raise GenerationError("站坐切换需要完整的九格原画或旧版四张关键姿势。")
+    targets, progress, reach = _posture_track(motion, poses[0], poses[-1])
+    # A small counterbalance on legacy squats keeps the hips behind the head.
+    middle = [align_posture(pose, targets[k], .03*reach[k] if legacy else 0)
+              for k, pose in zip(keys[1:-1], poses[1:-1])]
+    poses = [poses[0], *middle, poses[-1]]
     grid = np.indices((poses[0].height, poses[0].width), dtype=np.float32)[::-1].transpose(1, 2, 0).copy()
-    # A single easing curve through both intermediate drawings. Restarting
-    # easing at each key would introduce two unintended stops.
-    knot = motion.keyframes[1] / (motion.count - 1)
-    ease = (knot - 1/3) / (knot * (1 - knot) * (1 - 2*knot))
-    for segment, (start, end) in enumerate(zip(motion.keyframes, motion.keyframes[1:])):
+    for segment, (start, end) in enumerate(zip(keys, keys[1:])):
         a, b = poses[segment:segment+2]
-        forward = displacement(a, b, True)
-        backward = displacement(b, a, True)
         yield a
+        if end == start + 1:
+            continue
+        # The dense drawings need only a local match. A global silhouette
+        # shift at palm contact would pull the shoes towards the hand.
+        forward = displacement(a, b, legacy)
+        backward = displacement(b, a, legacy)
         for i in range(start + 1, end):
-            t = i / (motion.count - 1)
-            progress = t + ease * t * (1 - t) * (2*t - 1)
-            yield tween(a, b, forward, backward, grid, progress * 3 - segment, changing_appearance=True)
+            fraction = (progress[i] - progress[start]) / (progress[end] - progress[start])
+            frame = tween(a, b, forward, backward, grid, fraction)
+            yield align_posture(frame, targets[i])
     yield poses[-1]
 
 
@@ -337,12 +420,14 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False):
     _, start_top, _, start_bottom = start.getbbox()
     height = start_bottom - start_top
     if motion.is_transition:
-        _, end_top, _, end_bottom = end.getbbox()
+        if len(candidates) != len(motion.keyframes):
+            raise GenerationError("站坐切换需要九格完整原画，请按三行三列绘制每个过渡姿势。")
+        targets, _, _ = _posture_track(motion, start, end)
         poses = [start]
-        for i, base in enumerate((start, end), 1):
-            top = start_top + (end_top - start_top) * i/3
-            bottom = start_bottom + (end_bottom - start_bottom) * i/3
-            poses.append(register_pose(candidates[i], base, motion.postures[i-1] == "idle_sit", top, bottom))
+        for k, candidate in zip(motion.keyframes[1:-1], candidates[1:-1]):
+            ref = int(k >= motion.count / 2)
+            top, bottom = targets[k, :2]
+            poses.append(register_pose(candidate, (start, end)[ref], motion.postures[ref] == "idle_sit", top, bottom))
         yield from posture_frames(motion, [*poses, end])
         return
 
@@ -350,6 +435,10 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False):
     seated = motion.postures[0] == "idle_sit"
     for i, candidate in enumerate(candidates[1:], 1):
         top, bottom = start_top, start_bottom
+        if key in SEATED_REACHES and i == 8:
+            # A second rendering at contact can shift the fingertip by an
+            # entire eye. Hold the exact same drawing for both frames.
+            break
         if key in ("nod", "sit_nod", "sit_doze") and i < 3:
             # Intermediate expressions are guides, never additional blinks.
             continue
@@ -371,7 +460,7 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False):
             target[3:] += target[2] - source[2]
             registered = align_posture(registered, target)
         elif key not in ("glasses", "kiss"):
-            registered = constrain_pose(registered, start, key, right_hand)
+            registered = constrain_pose(registered, start, key, right_hand, tile=i)
         poses.append(registered)
     if key in ("glasses", "kiss"):
         right_hand = right_arm_moved(start, poses[3])
@@ -379,10 +468,38 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False):
     yield from gesture_frames(motion, poses, right_hand)
 
 
+def order_seated_reach(poses):
+    """Correct adjacent out-of-order drawings in a one-way lift, preserving both ends."""
+    _, top, _, floor = poses[0].getbbox()
+    h = floor - top
+    crop = (0, round(top + .32*h), poses[0].width, round(top + .75*h))
+    samples = [np.asarray(im.crop(crop).convert("RGBa").resize((112, 40), Image.Resampling.BOX))
+               for im in poses]
+
+    def distance(a, b):
+        return cv2.absdiff(a, b).mean()
+
+    # In a four-frame window only the outer two links change when the
+    # middle pair is reversed. Keep the artist's order for ambiguous cases.
+    ordered = list(poses)
+    for i in range(1, len(ordered)-2):
+        a, b, c, d = samples[i-1:i+3]
+        if distance(a, c) + distance(b, d) < .85 * (distance(a, b) + distance(c, d)):
+            samples[i], samples[i+1] = c, b
+            ordered[i], ordered[i+1] = ordered[i+1], ordered[i]
+    return ordered
+
+
 def gesture_frames(motion, poses, right_hand=False):
     key, start = motion.key, poses[0]
     steps = list(zip(motion.keyframes, range(len(poses))))
     halfway = motion.count // 2
+    if key in SEATED_REACHES:
+        # Keep the same anatomy on the way down, without flow across hands.
+        reach = order_seated_reach(poses[:halfway])
+        yield from reach
+        yield from reversed(reach)
+        return
     if key in ("nod", "sit_nod", "sit_doze"):
         # Keep a single direction all the way to the chosen expression.
         # Alternate drawings often blink independently of each other.

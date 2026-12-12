@@ -157,7 +157,7 @@ class PortraitPage(QWidget):
         self.approve.setEnabled(bool(selected and selected != approved) and not busy)
         self.revise.setEnabled(bool(selected) and not busy)
         self.versions.setEnabled(bool(selected) and not busy)
-        self.zoom.setEnabled(bool(selected))
+        self.zoom.setEnabled(bool(selected) and self.studio.job_button is not self.submit)
 
     def refresh_versions(self, chosen=None):
         p = self.studio.project
@@ -255,7 +255,7 @@ class MotionPage(QWidget):
         self.stale = set()
         self.candidate_missing = set()
         self.candidate_stale = set()
-        layout = page(self, "动作", "生成动作时会为每套已选用立绘的服装制作对应帧。预览显示衣柜中当前选中的服装。")
+        layout = page(self, "动作", "切换预览服装会同步衣柜的选择。生成动作时会为每套已选用立绘的服装制作对应帧。")
         self.candidate_hint = label("", "small", wrap=True)
         self.candidate_hint.hide()
         layout.addWidget(self.candidate_hint)
@@ -299,8 +299,10 @@ class MotionPage(QWidget):
         self.play_buttons = {}
         self.group_buttons = {}
         self.generated = set()
-        self.queued = set()
+        self.queued = {}  # Motion key -> outfit sprites still waiting for published frames.
         self.running = None
+        self.running_sprite = None
+        self.progress = ""
         self.spinner_angle = 0
         self.spinner_timer = QTimer(self, interval=50)
         self.spinner_timer.timeout.connect(self.spin_row)
@@ -340,8 +342,13 @@ class MotionPage(QWidget):
         self.complete = GenerationButton(studio, "补齐已有动作", self.complete_missing, "quiet")
         side_layout.addWidget(self.complete)
         row.addWidget(sidebar)
+        self.outfits = combo("预览服装")
+        self.outfits.setFixedWidth(170)
+        self.outfits.setModel(studio.wardrobe_page.outfits.model())
+        self.outfits.currentIndexChanged.connect(studio.wardrobe_page.outfits.setCurrentIndex)
         self.motion_badge = label("未生成", "badge")
-        animation, preview_layout = card("逐帧预览", self.motion_badge)
+        animation, preview_layout = card()
+        preview_layout.addLayout(horizontal(label("预览服装", "cardTitle"), self.outfits, None, self.motion_badge))
         self.actions = combo("预览版本")
         self.actions.setMinimumWidth(138)
         self.actions.currentIndexChanged.connect(self.choose_version)
@@ -510,13 +517,16 @@ class MotionPage(QWidget):
         if pet.project is project:
             pet.refresh_assets()
 
-    def queue_motions(self, keys):
-        self.queued = set(keys)
+    def queue_motions(self, pending):
+        self.queued = pending
         self.update_badge()
 
-    @Slot(str)
-    def motion_started(self, key):
+    @Slot(str, str)
+    def motion_started(self, key, sprite):
         self.running = key
+        self.running_sprite = sprite
+        self.progress = ""
+        self.queued.setdefault(key, set()).add(sprite)
         with QSignalBlocker(self.tree):
             self.items[key].setData(0, Qt.UserRole + 1, True)
         self.spin_row()
@@ -541,6 +551,8 @@ class MotionPage(QWidget):
         if self.running:
             self.items[self.running].setData(0, Qt.UserRole + 1, None)
         self.running = None
+        self.running_sprite = None
+        self.progress = ""
 
     def clear_queue(self):
         self.queued.clear()
@@ -550,6 +562,8 @@ class MotionPage(QWidget):
 
     @Slot(str, str)
     def variant_saved(self, key, sprite):
+        if key in self.queued:
+            self.queued[key].discard(sprite)
         self.coverage = self.studio.project.motion_coverage()
         if self.key == key and sprite == self.sprite:
             self.refresh_versions()
@@ -559,7 +573,7 @@ class MotionPage(QWidget):
         with QSignalBlocker(self.tree):
             if self.running == key:
                 self.stop_spinner()
-        self.queued.discard(key)
+        self.queued.pop(key, None)
         self.studio.portrait_page.refresh_controls()
         if key == self.key:
             self.refresh_versions()
@@ -630,9 +644,13 @@ class MotionPage(QWidget):
     def update_badge(self):
         if not self.key:
             return
-        if self.key == self.running:
+        sprite = self.sprite
+        pending = sprite in self.queued.get(self.key, ())
+        preparing = not self.running and self.progress and self.key == next(iter(self.queued), None)
+        running = pending and (preparing or (self.key, sprite) == (self.running, self.running_sprite))
+        if running:
             status = "正在生成"
-        elif self.key in self.queued:
+        elif pending:
             status = "等待生成"
         elif self.player.frames:
             status = f"{len(self.player.frames)} 帧"
@@ -641,9 +659,11 @@ class MotionPage(QWidget):
         elif self.key in self.missing:
             status = "待同步"
         else:
-            status = "未生成" if self.sprite else "先选用立绘"
-        outfit_name = self.studio.wardrobe_page.outfits.currentText()
-        self.motion_badge.setText(f"{outfit_name} · {MOTION_BY_KEY[self.key].label} · {status}")
+            status = "未生成" if sprite else "先选用立绘"
+        name = MOTION_BY_KEY[self.key].label
+        self.motion_badge.setText(f"{name} · {status}")
+        message = (self.progress if running else "") or f"{name} · {status}"
+        self.player.set_loading(message if pending else "", waiting=not running)
 
     def pause(self):
         self.player.pause()
@@ -702,7 +722,7 @@ class DesktopPage(QWidget):
         self.stop = button("收起桌宠", studio.stop_pet)
         control_layout.addLayout(horizontal(self.start, self.stop, None))
         self.save = button("保存为默认启动项", studio.save_pet_defaults, "quiet")
-        control_layout.addLayout(horizontal(self.save, None))
+        control_layout.addLayout(horizontal(self.save, None, studio.deploy_stop))
         row.addWidget(controls, 1)
         layout.addLayout(row, 1)
         layout.addWidget(label("桌宠上右键可指定动作、调整大小和透明度。", "small", wrap=True))

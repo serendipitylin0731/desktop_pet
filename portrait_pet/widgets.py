@@ -192,6 +192,18 @@ class Artboard(QWidget):
         self.brush = 35
         self.last_point = None
         self.setAccessibleName(empty)
+        self.loading = ""
+        self.spinner = GenerationSpinner(size=36)
+        centered = QVBoxLayout(self)
+        centered.setContentsMargins(0, 0, 0, 0)
+        centered.addWidget(self.spinner, 0, Qt.AlignCenter)
+
+    def set_loading(self, message="", *, waiting=False):
+        self.loading = message
+        self.spinner.setVisible(bool(message) and not waiting)
+        self.setAccessibleName(message or self.empty)
+        self.setToolTip(message)
+        self.update()
 
     @property
     def target(self):
@@ -245,7 +257,12 @@ class Artboard(QWidget):
                     offset = (y // tile % 2) * tile
                     for x in range(offset, self.width(), tile * 2):
                         painter.drawRect(x, y, tile, tile)
-            if self.pixmap.isNull():
+            if self.loading:
+                painter.setPen(surface_color("#6e4935", "#e6bda3"))
+                top = self.height() / 2 + (28 if not self.spinner.isHidden() else -10)
+                box = QRectF(20, top, self.width() - 40, self.height() - top - 8)
+                painter.drawText(box, Qt.AlignHCenter | Qt.TextWordWrap, self.loading)
+            elif self.pixmap.isNull():
                 painter.setOpacity(0.30)
                 centered = QRectF((self.width()-50)/2, self.height()/2-53, 50, 50)
                 painter.drawPixmap(centered, self.logo, QRectF(self.logo.rect()))

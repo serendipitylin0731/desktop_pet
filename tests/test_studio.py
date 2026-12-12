@@ -21,7 +21,7 @@ from portrait_pet.seedream import Provider
 from portrait_pet.store import Library, ORIGINAL_OUTFIT, write_json
 from portrait_pet.studio import Studio
 from portrait_pet.workflow import Stopped
-from test_pipeline import pose_grid_fixture, idle_pair_fixture, render_fixture, ribbon_fixture
+from test_pipeline import pose_grid_fixture, idle_pair_fixture, render_fixture
 
 
 class StudioTest(unittest.TestCase):
@@ -211,7 +211,9 @@ class StudioTest(unittest.TestCase):
     def test_spinner_tracks_worker_through_success_failure_and_cancel(self):
         self.add_pet()
         ui = self.ui
-        self.assertFalse(ui.spinner.isVisible())
+        preview = ui.portrait_page.preview
+        spinner = preview.spinner
+        self.assertFalse(spinner.isVisible())
         for outcome in ("完成", "失败", "取消"):
             with self.subTest(outcome=outcome):
                 release = threading.Event()
@@ -228,23 +230,28 @@ class StudioTest(unittest.TestCase):
                 trigger = ui.portrait_page.submit
                 ui.start_job(task, ui.status, trigger)
                 try:
-                    self.assertTrue(ui.spinner.isVisible())
+                    self.assertTrue(spinner.isVisible())
+                    self.assertFalse(ui.notice.isVisible())
+                    self.assertLessEqual((spinner.geometry().center() - preview.rect().center()).manhattanLength(), 2)
                     self.assertEqual(trigger.text(), "停止生成")
                     self.assertTrue(trigger.isEnabled())
                     self.assertEqual([b for b in ui.findChildren(QPushButton) if b.isVisible() and b.text() == "停止生成"], [trigger])
-                    first = ui.spinner.grab().toImage()
+                    first = spinner.grab().toImage()
                     loop = QEventLoop()
-                    ui.spinner.timer.timeout.connect(loop.quit)
+                    spinner.timer.timeout.connect(loop.quit)
                     QTimer.singleShot(2500, loop, loop.quit)
                     loop.exec()
-                    self.assertNotEqual(first, ui.spinner.grab().toImage())
+                    self.assertNotEqual(first, spinner.grab().toImage())
                     if outcome == "取消":
                         ui.set_stage(1)
                         self.assertEqual(ui.motion_page.submit.text(), "停止生成")
                         ui.set_stage(2)
                         self.assertTrue(ui.deploy_stop.isVisible())
                         ui.deploy_stop.click()
-                        self.assertTrue(ui.spinner.isVisible())
+                        self.assertFalse(spinner.timer.isActive())
+                        ui.set_stage(0)
+                        self.assertTrue(spinner.isVisible())
+                        self.assertIn("停止", preview.loading)
                         self.assertFalse(trigger.isEnabled())
                         self.assertEqual(trigger.text(), "正在停止…")
                 finally:
@@ -252,8 +259,10 @@ class StudioTest(unittest.TestCase):
                     self.wait_job()
                 self.assertEqual(ui.status_text.text(), outcome)
                 self.assertEqual(trigger.text(), "生成立绘")
-                self.assertFalse(ui.spinner.isVisible())
-                self.assertFalse(ui.spinner.timer.isActive())
+                self.assertFalse(spinner.isVisible())
+                self.assertFalse(spinner.timer.isActive())
+                self.assertFalse(preview.loading)
+                self.assertEqual(ui.notice.isVisible(), outcome != "完成")
 
     def test_user_flow_with_mocked_images(self):
         p, ui = self.add_pet(), self.ui
@@ -414,8 +423,15 @@ class StudioTest(unittest.TestCase):
         path.write_bytes(render_fixture())
         p.data.update(approved=v, portraits=[v])
         p.save()
+        variant, second = uuid4().hex, p.create_outfit("另一套")
+        p.portrait(variant).parent.mkdir(parents=True)
+        shutil.copyfile(path, p.portrait(variant))
+        p.add_portrait_candidate(second, variant)
+        p.select_outfit_version(second, variant)
+        self.ui.wardrobe_page.refresh()
         self.ui.set_stage(1)
         page = self.ui.motion_page
+        second_idle = threading.Event()
         gates = {key: threading.Event() for key in ("idle_stand", "jump")}
         for key in gates:
             page.items[key].setCheckState(0, Qt.Checked)
@@ -431,7 +447,8 @@ class StudioTest(unittest.TestCase):
             self.assertTrue(predicate(), self.ui.status_text.text())
 
         def make(proj, sprite, motion, provider, note, progress, cancelled):
-            if not gates[motion.key].wait(8):
+            gate = second_idle if sprite == variant and motion.key == "idle_stand" else gates[motion.key]
+            if not gate.wait(8):
                 raise RuntimeError("Timed out waiting for the test")
             version = uuid4().hex
             folder = proj.assets_for(sprite, motion.key) / version
@@ -447,25 +464,84 @@ class StudioTest(unittest.TestCase):
                 wait_until(lambda: page.running == "idle_stand")
                 page.tree.setCurrentItem(page.items["jump"])
                 self.assertIn("等待生成", page.motion_badge.text())
+                self.assertIn("等待生成", page.player.preview.loading)
+                self.assertFalse(page.player.preview.spinner.isVisible())
                 page.tree.setCurrentItem(page.items["idle_stand"])
                 self.assertIn("正在生成", page.motion_badge.text())
+                self.assertTrue(page.player.preview.spinner.isVisible())
+                self.assertFalse(self.ui.notice.isVisible())
                 option = QStyleOptionViewItem()
                 delegate = page.tree.itemDelegateForColumn(0)
                 delegate.initStyleOption(option, page.tree.currentIndex())
                 self.assertFalse(option.features & QStyleOptionViewItem.HasCheckIndicator)
                 self.assertFalse(option.icon.isNull())
+                page.outfits.setCurrentIndex(page.outfits.findData(second))
+                self.assertIn("等待生成", page.player.preview.loading)
                 gates["idle_stand"].set()
+                wait_until(lambda: page.running_sprite == variant)
+                self.assertTrue(page.player.preview.spinner.isVisible())
+                page.outfits.setCurrentIndex(page.outfits.findData(ORIGINAL_OUTFIT))
+                self.assertFalse(page.player.preview.loading)
+                self.assertEqual(len(page.player.frames), 48)
+                second_idle.set()
                 wait_until(lambda: page.running == "jump")
                 self.assertTrue(self.ui.busy)
                 self.assertEqual(len(page.player.frames), 48)
                 self.assertIn("48 帧", page.motion_badge.text())
+                self.assertFalse(page.player.preview.loading)
+                self.assertTrue(page.player.play.isEnabled())
                 self.assertIsNone(page.items["idle_stand"].data(0, Qt.CheckStateRole))
             finally:
+                second_idle.set()
                 for gate in gates.values():
                     gate.set()
                 self.wait_job()
         self.assertFalse(page.queued)
         self.assertFalse(page.spinner_timer.isActive())
+
+    def test_new_portrait_prioritizes_desktop_pair_and_reuses_historical_reverse_frames(self):
+        p = self.add_pet()
+        w = self.ui.wardrobe_page
+        outfits = [ORIGINAL_OUTFIT, p.create_outfit("常服"), p.create_outfit("新装")]
+        old, desktop, new = [uuid4().hex for _ in outfits]
+        image = render_fixture()
+        for outfit, version in zip(outfits, (old, desktop, new)):
+            p.portrait(version).parent.mkdir(parents=True)
+            p.portrait(version).write_bytes(image)
+            p.add_portrait_candidate(outfit, version)
+            if version != new:
+                p.select_outfit_version(outfit, version)
+        p.set_desktop_outfit(outfits[1])
+        p.data["motion_notes"] = {"idle_stand": ""}
+        p.save()
+        w.refresh(outfits[-1])
+        w.portrait.approve.click()
+        self.assertEqual(w.tabs.currentIndex(), 1)
+        self.assertEqual((w.source.currentData(), w.target.currentData()), (desktop, new))
+        self.assertIn("2 组待生成", w.tabs.tabText(1))
+        self.assertFalse(self.ui.busy)
+        for partner in (desktop, old):
+            self.assertEqual((w.source.currentData(), w.target.currentData()), (partner, new))
+            root = p.transform_dir(new, partner)
+            version = uuid4().hex
+            (root / version).mkdir(parents=True)
+            for index in range(1, 17):
+                (root / version / f"f{index:02}.png").write_bytes(image)
+            write_json(root / "active.json", {"version": version})
+            w.change_pair()
+            self.assertIn("逆向播放", w.transform_status.text())
+            self.assertEqual(w.player.frames[0].name, "f16.png")
+            if partner == desktop:
+                self.assertTrue(w.next_pair.isVisible())
+                self.assertFalse(w.next_motion.isVisible())
+                w.next_pair.click()
+        w.refresh(outfits[-1])
+        self.assertFalse(w.missing_pairs)
+        self.assertTrue(w.next_motion.isVisible())
+        self.assertEqual(w.next_motion.text(), "同步动作（1）")
+        with patch.object(self.ui, "sync_outfit_motions") as sync:
+            w.next_motion.click()
+            sync.assert_called_once()
 
     def test_renames_persist_without_changing_assets_or_queued_choices(self):
         p = self.add_pet()
@@ -590,6 +666,10 @@ class StudioTest(unittest.TestCase):
             panel.approve.click()
             self.assertEqual(ui.stack.currentIndex(), 0)
             self.assertTrue(panel.sync.isEnabled())
+            self.assertEqual(ui.wardrobe_page.tabs.currentIndex(), 1)
+            self.assertEqual(ui.wardrobe_page.target.currentData(), first)
+            self.assertTrue(ui.wardrobe_page.submit_transform.isEnabled())
+            ui.wardrobe_page.tabs.setCurrentIndex(0)
             panel.note.setPlainText("袖口再宽一点")
             panel.submit.click()
             self.wait_job()
@@ -607,7 +687,7 @@ class StudioTest(unittest.TestCase):
         motion.tree.setCurrentItem(motion.items["jump"])
         self.assertFalse(motion.player.frames)
         self.assertEqual(motion.actions.count(), 0)
-        self.assertIn("新装", motion.motion_badge.text())
+        self.assertEqual(motion.outfits.currentText(), "新装")
         ui.set_stage(0)
         with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), RuntimeError("中断")]):
             panel.sync.click()
@@ -630,9 +710,9 @@ class StudioTest(unittest.TestCase):
         motion.tree.setCurrentItem(motion.items["jump"])
         self.assertEqual(old, {k: p.motion_paths(k)[0] for k in old})
         for oid, sprite in ((oid, new), (ORIGINAL_OUTFIT, p.approved)):
-            ui.set_stage(0)
-            ui.wardrobe_page.outfits.setCurrentIndex(ui.wardrobe_page.outfits.findData(oid))
-            ui.set_stage(1)
+            motion.outfits.setCurrentIndex(motion.outfits.findData(oid))
+            self.assertEqual(ui.wardrobe_page.selected_id(), oid)
+            self.assertEqual(p.desktop_outfit().sprite, p.approved)
             expected = p.motion_paths("jump", sprite)
             self.assertEqual(motion.player.frames, p.playback_frames("jump", sprite, expected))
             self.assertEqual(motion.actions.count(), 1)
@@ -775,18 +855,29 @@ class StudioTest(unittest.TestCase):
         wardrobe.portrait.approve.click()
         outfit = a.outfit(wardrobe.selected_id())
         self.assertTrue(outfit.sprite)
-        wardrobe.tabs.setCurrentIndex(1)
-        wardrobe.transform_note.setPlainText("保留微笑")
-        with patch("portrait_pet.workflow.generate", return_value=ribbon_fixture()):
+        self.assertEqual(wardrobe.tabs.currentIndex(), 1)
+        self.assertIn("先生成变装帧", wardrobe.pair_hint.text())
+        self.assertFalse(wardrobe.next_motion.isVisible())
+        wardrobe.transform_note.setPlainText("银白 轻柔")
+        with patch("portrait_pet.workflow.generate") as generate, patch.object(ui, "check_provider") as provider:
             wardrobe.submit_transform.click()
-            self.wait_job()
+            try:
+                self.assertTrue(wardrobe.player.preview.spinner.isVisible())
+                self.assertFalse(ui.notice.isVisible())
+            finally:
+                self.wait_job()
+            provider.assert_not_called()
+            generate.assert_not_called()
+        self.assertFalse(wardrobe.player.preview.loading)
+        self.assertTrue(wardrobe.next_motion.isVisible())
         frames = wardrobe.player.frames
         self.assertEqual(len(frames), TRANSFORM_COUNT)
         self.assertIn(f"{TRANSFORM_COUNT} 帧", wardrobe.transform_status.text())
         self.assertEqual(frames[0].read_bytes(), a.portrait(a.approved).read_bytes())
         self.assertEqual(frames[-1].read_bytes(), a.portrait(outfit.sprite).read_bytes())
         self.assertEqual(a.transform_paths(outfit.sprite, a.approved, allow_reverse=True), frames[::-1])
-        ui.set_stage(1)
+        wardrobe.next_motion.click()
+        self.assertEqual(ui.stack.currentIndex(), 1)
         motion = ui.motion_page
         motion.tree.setCurrentItem(motion.items["wave"])
         motion.items["idle_stand"].setCheckState(0, Qt.Checked)
@@ -1053,6 +1144,9 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(self.pet.paths[self.pet.current]), 48)
         self.pet.switch_posture()
         self.assertEqual(self.pet.frame_timer.interval(), FRAME_MS)
+        page.tree.setCurrentItem(page.items["sit2stand"])
+        self.assertEqual(page.player.timer.interval(), FRAME_MS)
+        self.assertEqual(page.player.timeline.count(), 16)
         for _ in range(16):
             self.pet.advance()
         self.assertEqual(self.pet.current, "idle_stand")
