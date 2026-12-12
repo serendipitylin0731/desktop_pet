@@ -638,7 +638,7 @@ class MotionPage(QWidget):
         motion = MOTION_BY_KEY[self.key]
         self.player.timer.setInterval(motion.interval_for(len(frames)))
         self.player.set_frames(self.studio.project.playback_frames(self.key, self.sprite, frames),
-                               round_trip=motion.is_transition)
+                               hold_last=motion.is_transition)
         self.update_badge()
 
     def update_badge(self):

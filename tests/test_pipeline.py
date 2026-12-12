@@ -239,16 +239,27 @@ class PipelineTest(unittest.TestCase):
         drawings = [pose(30, 128, 128), pose(45, 145, 151), pose(62, 152, 158), pose(78, 140, 98)]
         for key, poses in (("stand2sit", drawings), ("sit2stand", drawings[::-1])):
             frames = list(posture_frames(MOTION_BY_KEY[key], poses))
-            self.assertEqual(len(frames), 16)
+            self.assertEqual(len(frames), 32)
             self.assertIs(frames[0], poses[0])
             self.assertIs(frames[-1], poses[-1])
             track = np.stack([landmarks(f) for f in frames])
-            self.assertLessEqual(np.abs(np.diff(track[:, 0])).max(), 6)
-            self.assertLessEqual(np.abs(np.diff(track[:, 3])).max(), 5)
+            self.assertLessEqual(np.abs(np.diff(track[:, 0])).max(), 4)
+            self.assertLessEqual(np.abs(np.diff(track[:, 3])).max(), 3)
             self.assertIn("鞋底", posture_measurements(frames))
             frames[8] = drawings[2]
             with self.assertRaisesRegex(GenerationError, "突跳"):
                 posture_measurements(frames)
+
+    def test_round_toe_does_not_shift_the_whole_stance_when_a_row_disappears(self):
+        from portrait_pet.motion_frames import landmarks
+        pose = Image.new("RGBA", (256, 256))
+        pen = ImageDraw.Draw(pose)
+        pen.ellipse((75, 30, 179, 140), fill="brown")
+        pen.rectangle((110, 120, 165, 230), fill="teal")
+        pen.rectangle((90, 227, 109, 230), fill="navy")
+        before = landmarks(pose)[3]
+        pen.rectangle((90, 227, 109, 227), fill=(0, 0, 0, 0))
+        self.assertLess(abs(landmarks(pose)[3] - before), 4)
 
     def test_posture_guides_transfer_weight_and_reverse_the_same_nine_poses(self):
         from scripts.draw_pose_guides import figure, motion_pose
@@ -257,8 +268,8 @@ class PipelineTest(unittest.TestCase):
         from portrait_pet.review import validate_motion
 
         down, up = MOTION_BY_KEY["stand2sit"], MOTION_BY_KEY["sit2stand"]
-        self.assertEqual(down.keyframes, (0, 2, 4, 6, 8, 10, 12, 14, 15))
-        self.assertEqual(up.keyframes, tuple(15-i for i in reversed(down.keyframes)))
+        self.assertEqual(down.keyframes, (0, 4, 8, 12, 16, 20, 24, 28, 31))
+        self.assertEqual(up.keyframes, tuple(31-i for i in reversed(down.keyframes)))
         guides = [motion_pose(down.key, i) for i in range(9)]
         self.assertEqual(guides[::-1], [motion_pose(up.key, i) for i in range(9)])
         standing, squat, braced, seated = (guides[i][0] for i in (0, 3, 5, 8))
@@ -268,8 +279,11 @@ class PipelineTest(unittest.TestCase):
         self.assertLess(braced["hip"][1], seated["hip"][1])
         self.assertAlmostEqual(braced["hr"][1], braced["fr"][1], delta=3)
         for motion, sequence in ((down, guides), (up, guides[::-1])):
-            self.assertEqual((motion.count, motion.frame_ms), (16, 90))
+            self.assertEqual((motion.count, motion.frame_ms), (32, 45))
             prompt = motion_prompt(motion, "")
+            self.assertIn("45 毫秒", prompt)
+            self.assertIn("32 帧，播放时长 1.44 秒", prompt)
+            self.assertIn("、".join(str(i * 45) for i in motion.keyframes), prompt)
             self.assertIn("第九格复制图3", prompt)
             self.assertIn("深蹲", prompt)
             drawings = [figure(*guide) for guide in sequence]
@@ -278,7 +292,8 @@ class PipelineTest(unittest.TestCase):
             with self.assertRaisesRegex(GenerationError, "起止姿势"):
                 validate_motion(motion, frames[::-1])
             with self.assertRaisesRegex(GenerationError, "起止姿势"):
-                validate_motion(motion, [drawings[0]] * 16)
+                validate_motion(motion, [drawings[0]] * 32)
+            self.assertEqual(len({f.tobytes() for f in frames}), 32)
             self.assertIs(frames[0], drawings[0])
             self.assertIs(frames[-1], drawings[-1])
             track = np.stack([landmarks(f) for f in frames])
@@ -299,6 +314,13 @@ class PipelineTest(unittest.TestCase):
             self.project.select_motion(key, version, sprite)
             self.assertEqual(len(self.project.motion_paths(key, sprite)), 16)
             self.assertEqual(motion.interval_for(16), 90)
+            if motion.is_transition:
+                write_json(folder / "generation.json", {"count": 32, "frame_ms": 45})
+                self.assertFalse(self.project.motion_paths(key, sprite))
+                for number in range(17, 33):
+                    (folder / f"f{number:02}.png").touch()
+                self.assertEqual(self.project.motion_counts(sprite)[key], 32)
+                self.assertEqual(motion.interval_for(32), 45)
             longer = 40 if motion.is_transition else 32
             write_json(folder / "generation.json", {"count": longer})
             self.assertFalse(self.project.motion_paths(key, sprite))
@@ -654,7 +676,7 @@ class PipelineTest(unittest.TestCase):
         import json
         geometry = json.loads((ASSETS / "poses/geometry.json").read_text())
         self.assertEqual(len(MOTIONS), 22)
-        self.assertEqual(sum(m.count for m in MOTIONS), 416)
+        self.assertEqual(sum(m.count for m in MOTIONS), 448)
         for motion in MOTIONS:
             self.assertEqual(len(geometry[motion.key]), 1 if motion.is_idle else len(motion.keyframes) or motion.count)
             self.assertTrue((ASSETS / "poses" / f"{motion.key}-1.jpg").is_file())

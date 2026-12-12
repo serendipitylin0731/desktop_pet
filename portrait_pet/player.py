@@ -1,6 +1,6 @@
 from functools import partial
 
-from PySide6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
@@ -9,6 +9,39 @@ from .dialogs import StudioDialog
 from .catalog import FRAME_MS
 from .worker import Worker
 from .widgets import Artboard, button, horizontal, label
+
+
+class FrameDecoder(Worker):
+    """Decode in playback order. QPixmap creation stays on the GUI thread."""
+    decoded = Signal(int, QImage)
+
+    def __init__(self, paths, *, icon_size=None, target_size=None):
+        super().__init__(self.decode)
+        self.paths = paths
+        self.icon_size = icon_size
+        self.target_size = target_size
+
+    @Slot()
+    def run(self):
+        try:
+            super().run()
+        finally:
+            # One-shot worker. Release the bound callback even on cancellation.
+            self.job = None
+
+    def decode(self, progress, cancelled):
+        icons = []
+        for index, path in enumerate(self.paths):
+            if cancelled.is_set():
+                break
+            image = QImage(str(path))
+            if self.target_size and not image.isNull():
+                image = image.scaled(self.target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.decoded.emit(index, image)
+            if self.icon_size:
+                icons.append(image.scaled(self.icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                             if not image.isNull() else image)
+        return icons
 
 
 class FramePlayer(QWidget):
@@ -62,13 +95,13 @@ class FramePlayer(QWidget):
         self.set_frames([])
         QApplication.instance().installEventFilter(self)
 
-    def set_frames(self, frames, *, round_trip=False):
-        self.round_trip = round_trip and len(frames) > 1
-        self.play.setToolTip("按桌面速度往返预览，平滑回到第一帧" if self.round_trip else "从第一帧播放一轮，然后回到第一帧")
+    def set_frames(self, frames, *, hold_last=False):
+        self.hold_last = hold_last and len(frames) > 1
+        self.play.setToolTip("从第一帧播放一次，停在最后一帧" if self.hold_last else "从第一帧播放一轮，然后回到第一帧")
         self.pause()
         if self.enlarged:
             self.enlarged.timer.setInterval(self.timer.interval())
-            self.enlarged.set_frames(frames, round_trip=self.round_trip)
+            self.enlarged.set_frames(frames, hold_last=self.hold_last)
         if frames and frames == self.frames:
             with QSignalBlocker(self.timeline):
                 self.timeline.setCurrentRow(0)
@@ -105,24 +138,24 @@ class FramePlayer(QWidget):
     def start_thumbnails(self):
         if not self.frames or self.thumbnails_ready or self.thumbnail_job:
             return
-        size = self.timeline.iconSize()
-        frames = self.frames
-
-        def thumbnails(progress, cancelled):
-            result = []
-            for path in frames:
-                if cancelled.is_set():
-                    break
-                image = QImage(str(path))
-                if not image.isNull():
-                    image = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                result.append(image)
-            return result
-
-        job = Worker(thumbnails)
+        job = FrameDecoder(self.frames, icon_size=self.timeline.iconSize())
         self.thumbnail_job = job
+        job.decoded.connect(self.cache_frame, Qt.QueuedConnection)
         job.succeeded.connect(self.show_thumbnails, Qt.QueuedConnection)
+        job.finished.connect(self.decoder_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job.run)
+
+    @Slot()
+    def decoder_finished(self):
+        if self.sender() is self.thumbnail_job:
+            self.thumbnail_job = None
+
+    @Slot(int, QImage)
+    def cache_frame(self, index, image):
+        if self.thumbnail_job is not None and self.sender() is self.thumbnail_job and index not in self.pixmaps:
+            self.pixmaps[index] = QPixmap.fromImage(image)
+            if self.timeline.currentRow() == index and not image.isNull():
+                self.preview.set_pixmap(self.pixmaps[index])
 
     def stop_thumbnails(self):
         if self.thumbnail_job:
@@ -136,22 +169,26 @@ class FramePlayer(QWidget):
     def hideEvent(self, event):
         self.pause()
         self.stop_thumbnails()
+        # Keep only the frame still displayed by the artboard while hidden.
+        # A full 48-frame preview can otherwise retain another 75 MiB.
+        self.pixmaps.clear()
+        self.thumbnails_ready = False
         super().hideEvent(event)
 
     @Slot(object)
     def show_thumbnails(self, images):
         if self.thumbnail_job is None or self.sender() is not self.thumbnail_job:
             return
-        self.thumbnail_job = None
         self.thumbnails_ready = True
         for index, image in enumerate(images):
             self.timeline.item(index).setIcon(QIcon(QPixmap.fromImage(image)))
 
     def render_frame(self, index):
         if self.frames:
-            if index not in self.pixmaps:
+            if index not in self.pixmaps and not (self.timer.isActive() and self.thumbnail_job):
                 self.pixmaps[index] = QPixmap(str(self.frames[index]))
-            self.preview.set_pixmap(self.pixmaps[index])
+            if index in self.pixmaps and not self.pixmaps[index].isNull():
+                self.preview.set_pixmap(self.pixmaps[index])
             self.status.setText(f"{index + 1:02}/{len(self.frames):02} 帧")
         else:
             self.preview.set_image()
@@ -186,11 +223,13 @@ class FramePlayer(QWidget):
         self.play.setText("播放")
 
     def tick(self):
-        if self.round_trip and self.held_key is None and self.timeline.currentRow() == len(self.frames) - 1:
-            self.direction = -1
+        if not self.timer.isActive() or not self.frames:
+            return
         index = (self.timeline.currentRow() + self.direction) % len(self.frames)
+        if self.sender() is self.timer and self.thumbnail_job and index not in self.pixmaps:
+            return
         self.show_frame(index)
-        if self.held_key is None and index == 0:
+        if self.held_key is None and index == (len(self.frames) - 1 if self.hold_last else 0):
             self.pause()
 
     def eventFilter(self, target, event):
@@ -239,7 +278,12 @@ class FramePlayer(QWidget):
         dialog.resize(min(980, screen.width()), min(900, screen.height()))
         self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval())
         dialog.body.addWidget(large)
-        large.set_frames(self.frames, round_trip=self.round_trip)
+        large.set_frames(self.frames, hold_last=self.hold_last)
+        if self.thumbnails_ready:
+            large.pixmaps.update(self.pixmaps)
+            for index in range(len(self.frames)):
+                large.timeline.item(index).setIcon(self.timeline.item(index).icon())
+            large.thumbnails_ready = True
         large.show_frame(self.timeline.currentRow())
         try:
             dialog.exec()

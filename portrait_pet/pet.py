@@ -1,13 +1,14 @@
 import random
 from functools import partial
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget, QWidgetAction
 
 from . import APP_NAME
 from .catalog import (ASSETS, BASE_SIZE, FRAME_MS, MOTIONS, MOTION_BY_KEY, OPACITY_RANGE,
                       SCALE_RANGE, TRANSFORM_FRAME_MS, percent_value)
+from .player import FrameDecoder
 from .store import ORIGINAL_OUTFIT
 from .tray import pet_tray_icon
 from .widgets import PercentSlider
@@ -43,6 +44,8 @@ class DesktopPet(QWidget):
         self.system_drag = False
         self.moved = False
         self.pixmaps = {}
+        self.frame_job = None
+        self.last_sprite = QPixmap()
         self.default_icon = QIcon(str(ASSETS / "app.ico"))
         self.setWindowIcon(self.default_icon)
         self.tray = QSystemTrayIcon(self.default_icon, self)
@@ -95,6 +98,10 @@ class DesktopPet(QWidget):
         return True
 
     def use_outfit(self, outfit):
+        # The change already ended on the target portrait. Keep it visible
+        # while the new outfit's idle drawings load.
+        if self.mode != "outfit" or self.outfit_change is not outfit:
+            self.last_sprite = QPixmap()
         self.outfit_id = outfit.id
         self.sprite = outfit.sprite
         self.load_motion_paths()
@@ -150,41 +157,90 @@ class DesktopPet(QWidget):
         self.sprite = None
         self.outfit_change = None
         self.frame_timer.stop()
+        self.stop_decoder()
         self.playing_frames = []
         self.paths.clear()
         self.pending = self.action_due = False
         for timer in self.timers.values():
             timer.stop()
         self.pixmaps.clear()
+        self.last_sprite = QPixmap()
         self.changed.emit()
+
+    def stop_decoder(self):
+        if self.frame_job:
+            self.frame_job.cancelled.set()
+            self.frame_job = None
+
+    def prefetch_frames(self):
+        self.stop_decoder()
+        # Start at the current frame after a resize. Keep already cached
+        # anchors ahead of older clips in the bounded eviction order.
+        frames = self.playing_frames
+        missing = []
+        for path in dict.fromkeys(frames[self.frame:] + frames[:self.frame]):
+            if path in self.pixmaps:
+                self.pixmaps[path] = self.pixmaps.pop(path)
+            else:
+                missing.append(path)
+        if not missing:
+            return
+        side = round(self.width() * self.devicePixelRatioF())
+        job = FrameDecoder(missing, target_size=QSize(side, side))
+        self.frame_job = job
+        job.decoded.connect(self.cache_frame, Qt.QueuedConnection)
+        job.finished.connect(self.decoder_finished, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job.run)
+
+    @Slot()
+    def decoder_finished(self):
+        if self.sender() is self.frame_job:
+            self.frame_job = None
+
+    @Slot(int, QImage)
+    def cache_frame(self, index, image):
+        job = self.frame_job
+        if job is None or self.sender() is not job:
+            return
+        frame = job.paths[index]
+        sprite = QPixmap.fromImage(image)
+        if not sprite.isNull():
+            sprite.setDevicePixelRatio(self.devicePixelRatioF())
+        self.pixmaps[frame] = sprite
+        if len(self.pixmaps) > 72:
+            self.pixmaps.pop(next(iter(self.pixmaps)))
+        if frame == self.playing_frames[self.frame % len(self.playing_frames)]:
+            self.update()
 
     def paintEvent(self, event):
         frames = self.playing_frames
         if not frames:
             return
         frame = frames[self.frame % len(frames)]
-        if frame not in self.pixmaps:
-            source = QPixmap(str(frame))
-            dpi = self.devicePixelRatioF()
-            side = round(self.width() * dpi)
-            sprite = source.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            sprite.setDevicePixelRatio(dpi)
-            self.pixmaps[frame] = sprite
-            if len(self.pixmaps) > 72:
-                self.pixmaps.pop(next(iter(self.pixmaps)))
+        # A late read should neither block the GUI nor flash a blank frame.
+        sprite = self.pixmaps.get(frame)
+        if sprite is not None and not sprite.isNull():
+            self.last_sprite = sprite
+        if self.last_sprite.isNull():
+            return
         with QPainter(self) as painter:
             if QApplication.platformName().startswith("wayland"):
                 painter.setOpacity(self.opacity / 100)
-            painter.drawPixmap(0, 0, self.pixmaps[frame])
+            painter.drawPixmap(self.rect(), self.last_sprite)
 
     def event(self, event):
         if event.type() == event.Type.DevicePixelRatioChange:
             self.pixmaps.clear()
+            self.prefetch_frames()
         return super().event(event)
 
     def advance(self):
         if self.project is None:
             return
+        if self.sender() is self.frame_timer and self.frame_job:
+            # Do not skip drawings while a slow disk is still reading them.
+            if any(path not in self.pixmaps for path in self.playing_frames[self.frame:self.frame+2]):
+                return
         self.frame += 1
         if self.frame >= len(self.playing_frames):
             if self.mode == "outfit":
@@ -251,7 +307,10 @@ class DesktopPet(QWidget):
                 self.state = "stand"
                 self.resume_idle()
                 return
-            self.playing_frames = self.paths[self.current]
+            if self.playing_frames != self.paths[self.current]:
+                self.playing_frames = self.paths[self.current]
+                self.prefetch_frames()
+                self.update()
         elif self.mode in ("action", "transition"):
             posture = self.state
             if self.mode == "transition":
@@ -277,6 +336,7 @@ class DesktopPet(QWidget):
     def set_sequence(self, key, mode):
         self.current, self.mode, self.frame = key, mode, 0
         self.playing_frames = self.paths[key]
+        self.prefetch_frames()
         self.frame_timer.start(TRANSFORM_FRAME_MS if mode == "outfit" else MOTION_BY_KEY[key].interval_for(len(self.playing_frames)))
         self.update()
 
@@ -396,6 +456,7 @@ class DesktopPet(QWidget):
         size = BASE_SIZE * self.scale // 100
         self.resize(size, size)
         self.pixmaps.clear()
+        self.prefetch_frames()
         self.update()
         self.appearance_changed.emit()
 

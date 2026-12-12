@@ -97,7 +97,9 @@ def motion_prompt(motion, note):
     numbers = "、".join(str(i + 1) for i in motion.keyframes)
     prompt += f" 各格依次对应最终第{numbers}帧，第一格复制图1。只画指定原画，未列出的帧由程序补齐。"
     if start != end:
-        prompt += " 图3是最终待机原图，第九格复制图3。按图2骨架逐格改变髋、膝、踝和肘部角度。"
+        times = "、".join(str(i * motion.frame_ms) for i in motion.keyframes)
+        prompt += (f" 图3是最终待机原图，第九格复制图3。九格从起始时刻算起依次为{times}毫秒。"
+                   "按图2骨架逐格改变髋、膝、踝和肘部角度。跨行时动作连续，撑地、转膝和收手各只发生一次。")
         if motion.key == "stand2sit":
             prompt += (" 第一行依次是站直、膝微屈且上身略前倾、半蹲且髋向后。"
                        "第二行依次是屈膝深蹲、两膝向画面左侧转且右侧手后伸、掌根撑地且臀部仍离地。"

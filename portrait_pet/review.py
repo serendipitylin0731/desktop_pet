@@ -59,11 +59,14 @@ def motion_criteria(motion):
     detail = (f"{motion.label}。{motion.direction} {motion.timing_hint} {MOTION_BEATS[motion.key]}"
               f" 全程{motion.count}帧，每帧{motion.frame_ms}毫秒。逐页顺序连续，跨页时不能重新开始动作。")
     if motion.is_transition:
-        detail += f" {POSTURE_REVIEW}。"
+        marks = [f"F{i+1:02}" for i in motion.keyframes]
+        detail += f" {POSTURE_REVIEW}。注意两页交界的F16至F17，重心和支撑必须连续。"
         if motion.key == "stand2sit":
-            detail += "F03至F07从微屈膝到深蹲，F09转膝，F11手掌撑地，F13臀部接触地面，F15至F16收手抱膝。"
+            detail += (f"{marks[1]}至{marks[3]}从微屈膝到深蹲，{marks[4]}转膝，{marks[5]}手掌撑地，"
+                       f"{marks[6]}臀部接触地面，{marks[7]}至{marks[8]}收手抱膝。")
         else:
-            detail += "F02至F04松手撑地，F06抬髋，F08至F10从转膝进入深蹲，F12至F16逐步伸膝站直。"
+            detail += (f"{marks[1]}至{marks[2]}松手撑地，{marks[3]}抬髋，{marks[4]}至{marks[5]}从转膝进入深蹲，"
+                       f"{marks[6]}至{marks[8]}逐步伸膝站直。")
         detail += ("跟踪颈肩、髋、膝、脚踝的相对位置，逐段核实屈伸与支撑。拒绝直腿整体升降、"
                    "用压扁躯干代替屈膝、手掌穿腿、关节断开或支撑悬空。头顶单向升降，双脚不能突然滑出、换位或离地。")
     elif not motion.is_idle:
@@ -103,8 +106,8 @@ def posture_measurements(frames, *, descending=None):
         raise GenerationError("站坐起止姿势错误。请确认站立和侧坐的先后顺序，屈膝降低重心，伸膝站直。")
     if np.ptp(floor) > .035 * limit:
         raise GenerationError("鞋底累计漂移。请保持接地高度，通过屈膝和髋部折叠改变身高，禁止整体平移。")
-    # A 16-frame transition covers the full height change in 15 steps.
-    # Peak velocity on the smoothstep curve is 1.5 times its mean.
+    # Scale the allowed step to the clip length. Peak speed on the
+    # smoothstep curve reaches 1.5 times the mean.
     vertical_step = max(.023 * limit, 1.8 * abs(top[-1] - top[0]) / (len(frames)-1) + 2)
     sole_step = max(.035 * limit, 2.1 * abs(feet[-1] - feet[0]) / (len(frames)-1) + 2)
     for i, (dy, ground, dx, slip) in enumerate(np.diff(track, axis=0), 1):

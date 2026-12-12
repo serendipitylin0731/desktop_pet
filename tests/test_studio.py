@@ -1089,6 +1089,115 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(len(pet.paths["sit_rock"]), 16)
         self.assertEqual(len(Library(self.base).lookup(p.id).motion_paths("sit_rock")), 16)
 
+    def test_playback_waits_for_slow_reads_but_not_failed_reads(self):
+        from portrait_pet.player import FrameDecoder
+        pet = self.pet
+        pet.project = self.add_pet()
+        self.ui.set_stage(1)
+        player = self.ui.motion_page.player
+        valid = self.base / "first.png"
+        valid.write_bytes(render_fixture())
+        decode = FrameDecoder.decode
+        for fail in (False, True):
+            ready = threading.Event()
+
+            def delayed(job, progress, cancelled):
+                ready.wait(3)
+                if fail:
+                    raise RuntimeError("模拟解码失败")
+                return decode(job, progress, cancelled)
+
+            paths = [valid, self.base / f"missing-{fail}.png", valid]
+            with patch.object(FrameDecoder, "decode", delayed):
+                try:
+                    player.set_frames(paths, hold_last=True)
+                    player.timer.setInterval(10000)
+                    player.toggle_play()
+                    pet.paths["stand2sit"] = paths
+                    pet.set_sequence("stand2sit", "transition")
+                    pet.frame_timer.setInterval(10000)
+                    player.timer.timeout.emit()
+                    pet.frame_timer.timeout.emit()
+                    self.assertEqual((player.timeline.currentRow(), pet.frame), (0, 0))
+                finally:
+                    ready.set()
+                self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+                self.app.processEvents()
+                self.assertIsNone(player.thumbnail_job)
+                self.assertIsNone(pet.frame_job)
+                player.timer.timeout.emit()
+                pet.frame_timer.timeout.emit()
+                self.assertEqual((player.timeline.currentRow(), pet.frame), (1, 1))
+
+    def test_posture_preloads_and_plays_once_in_both_preview_sizes(self):
+        p, pet = self.add_pet(), self.pet
+        sprite = uuid4().hex
+        png = render_fixture()
+        portrait = p.portrait(sprite)
+        portrait.parent.mkdir(parents=True)
+        portrait.write_bytes(png)
+        p.data.update(approved=sprite, portraits=[sprite])
+        p.save()
+        for key in ("idle_stand", "idle_sit", "stand2sit", "sit2stand"):
+            clip = p.assets_for(sprite, key) / uuid4().hex
+            clip.mkdir(parents=True)
+            count = MOTION_BY_KEY[key].count
+            for i in range(1, count + 1):
+                (clip / f"f{i:02}.png").write_bytes(png)
+            write_json(clip / "generation.json", {"count": count})
+            p.select_motion(key, clip.name)
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        player = page.player
+        self.assertTrue(pet.start(p))
+        for key in ("stand2sit", "sit2stand"):
+            page.tree.setCurrentItem(page.items[key])
+            pet.switch_posture()
+            self.assertEqual(pet.current, key)
+            self.assertEqual(player.timer.interval(), 45)
+            self.assertEqual(pet.frame_timer.interval(), 45)
+            pet.frame_timer.stop()
+            # Supersede an in-flight resize and ensure the old job cannot
+            # repopulate the cache with a different device-pixel size.
+            pet.set_scale(105)
+            pet.set_scale(115)
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+            self.app.processEvents()
+            self.assertEqual(set(player.pixmaps), set(range(32)))
+            self.assertTrue(set(pet.playing_frames).issubset(pet.pixmaps))
+            for pixmap in pet.pixmaps.values():
+                self.assertEqual(pixmap.width(), round(pet.width() * pet.devicePixelRatioF()))
+            self.assertIn("最后一帧", player.play.toolTip())
+            player.play.click()
+            for i in range(1, 32):
+                player.tick()
+                self.assertEqual(player.timeline.currentRow(), i)
+            self.assertFalse(player.timer.isActive())
+            result = []
+
+            def in_zoom():
+                large = player.enlarged
+                try:
+                    result.append((large.timeline.currentRow(), large.timer.interval()))
+                    large.play.click()
+                    result.append(large.timeline.currentRow())
+                    for _ in range(32):
+                        large.tick()
+                    result.append((large.timeline.currentRow(), large.timer.isActive()))
+                finally:
+                    large.window().accept()
+
+            QTimer.singleShot(0, in_zoom)
+            player.zoom.click()
+            self.assertEqual(result, [(31, 45), 0, (31, False)])
+            self.assertEqual(player.timeline.currentRow(), 31)
+            player.play.click()
+            self.assertEqual(player.timeline.currentRow(), 0)
+            player.pause()
+            for _ in range(32):
+                pet.advance()
+            self.assertEqual(pet.mode, "idle")
+
     def test_sitting_and_queued_posture_transition(self):
         p, ui = self.add_pet(), self.ui
         path = self.base / "source.png"
@@ -1131,7 +1240,7 @@ class StudioTest(unittest.TestCase):
         page.tree.setCurrentItem(page.items["stand2sit"])
         self.assertEqual(page.player.timer.interval(), 40)
         page.player.toggle_play()
-        for i in [*range(1, 40), *range(38, -1, -1)]:
+        for i in range(1, 40):
             page.player.tick()
             self.assertEqual(page.player.timeline.currentRow(), i)
         self.assertFalse(page.player.timer.isActive())

@@ -229,11 +229,15 @@ def landmarks(image):
     height = floor - top
     crown = mask[top + int(.04 * height):top + int(.18 * height)]
     head = np.where(crown)[1]
-    soles = mask[floor - int(.055 * height):floor + 1]
-    feet = np.flatnonzero(soles.mean(axis=0) > .27)
+    # On a rounded or tilted shoe a single row can push a whole toe
+    # under a column-coverage threshold. Track the mass near both edges
+    # of the sole band so that one pixel cannot shift the entire stance.
+    soles = mask[floor - round(.07 * height):floor + 1]
+    feet = np.nonzero(soles)[1]
     if not head.size or not feet.size:
         raise GenerationError("无法定位头部或鞋底，请两脚贴地，鞋尖完整入画。")
-    return np.array([top, floor, head.mean(), feet[0], feet[-1]], dtype=np.float32)
+    left, right = np.quantile(feet, (.04, .96))
+    return np.array([top, floor, head.mean(), left, right], dtype=np.float32)
 
 
 def align_posture(image, target, hip_shift=0):
@@ -275,7 +279,9 @@ def posture_frames(motion, poses):
     # legacy clip. New sheets explicitly draw the joint changes at nine keys.
     legacy = len(poses) == 4
     if legacy:
-        keys = (0, 6, 9, motion.count - 1)
+        # The two old squat poses were drawn at 15/39 and 24/39 of
+        # the movement. Keep the same relative timing at the new rate.
+        keys = tuple(round(k * (motion.count - 1) / 39) for k in (0, 15, 24, 39))
     elif len(poses) == len(motion.keyframes):
         keys = motion.keyframes
     else:
@@ -296,7 +302,11 @@ def posture_frames(motion, poses):
         forward = displacement(a, b, legacy)
         backward = displacement(b, a, legacy)
         for i in range(start + 1, end):
-            fraction = (progress[i] - progress[start]) / (progress[end] - progress[start])
+            # The head follows the eased path, but wrists and knees can
+            # still be moving as the head settles. Keep enough travel
+            # for them in the last few frames, and on the first push up.
+            eased = (progress[i] - progress[start]) / (progress[end] - progress[start])
+            fraction = .5 * (eased + (i - start) / (end - start))
             frame = tween(a, b, forward, backward, grid, fraction)
             yield align_posture(frame, targets[i])
     yield poses[-1]

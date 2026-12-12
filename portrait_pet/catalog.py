@@ -7,9 +7,9 @@ GESTURE_COUNT = 16
 GESTURE_FRAME_MS = FRAME_MS
 SEATED_REACHES = ("sit_heart", "sit_glasses", "sit_chin")
 LEGACY_GESTURE_COUNT = 32
-POSTURE_FRAME_MS = FRAME_MS
-POSTURE_COUNT = 16
-LEGACY_POSTURE_COUNT = 40
+POSTURE_FRAME_MS = 45
+POSTURE_COUNT = 32
+LEGACY_POSTURE_INTERVALS = {16: 90, 40: 40}
 IDLE_FRAME_MS = 160
 IDLE_BREATH_FRAMES = 24
 TRANSFORM_FRAME_MS = 70
@@ -66,7 +66,7 @@ class Motion:
     def keyframes(self):
         if self.is_transition:
             # Preserve the contact, recovery and seated drawings on reversal.
-            down = (0, 2, 4, 6, 8, 10, 12, 14, 15)
+            down = (0, 4, 8, 12, 16, 20, 24, 28, 31)
             if self.key == "sit2stand":
                 return tuple(self.count - 1 - i for i in reversed(down))
             return down
@@ -92,10 +92,10 @@ class Motion:
         return GESTURE_FRAME_MS
 
     def interval_for(self, count):
-        # Keep denser clips at their original playback rate.
-        if self.is_transition and count == LEGACY_POSTURE_COUNT:
-            return 40
-        if count == LEGACY_GESTURE_COUNT and not self.is_idle and not self.is_transition:
+        # Posture changes and gestures have independent timing histories.
+        if self.is_transition:
+            return LEGACY_POSTURE_INTERVALS.get(count, self.frame_ms)
+        if count == LEGACY_GESTURE_COUNT and not self.is_idle:
             if self.key == "sit_doze":
                 return 80
             return 60 if self.key in ("stretch", "sit_rock") else 45
