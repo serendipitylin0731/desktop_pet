@@ -68,6 +68,7 @@ class Studio(QMainWindow):
         self.resize(min(1320, screen.width()), min(910, screen.height()))
         self.build()
         self.pet.changed.connect(self.pet_changed)
+        self.pet.save_failed.connect(lambda message: self.status(message, True))
         self.show_home()
 
     @property
@@ -308,6 +309,8 @@ class Studio(QMainWindow):
         self.home.refresh()
         if self.console and self.views.currentWidget() is self.console:
             if self.stack.currentIndex() == 2:
+                if self.pet.project is None or self.pet.project is self.project:
+                    self.desktop_page.sync_settings()
                 self.desktop_page.refresh()
             self.wardrobe_page.refresh_controls()
 
@@ -799,8 +802,11 @@ class Studio(QMainWindow):
 
     def activate_pet(self):
         page = self.desktop_page
+        switching = self.pet.project is not None and self.pet.project is not self.project
         scale, opacity, through = page.scale.value(), page.opacity.value(), page.through.isChecked()
-        if self.activate_project(self.project):
+        # Only a different pet has unapplied preview controls. On restart
+        # use the restored window settings, never a stale copy from the UI.
+        if self.activate_project(self.project) and switching:
             self.pet.set_scale(scale)
             self.pet.set_opacity(opacity)
             self.pet.set_through(through)
@@ -811,8 +817,8 @@ class Studio(QMainWindow):
         self.status("桌宠已收起。")
 
     def save_pet_defaults(self):
-        self.pet.save_defaults()
-        self.status("已保存桌宠的位置、大小、透明度和窗口穿透设置。")
+        if self.pet.save_defaults():
+            self.status("已保存桌宠的位置、大小、透明度和窗口穿透设置。")
 
     def choose_icon(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择托盘图标", "", "图片 (*.png *.jpg *.jpeg *.webp)")
@@ -873,6 +879,7 @@ class Studio(QMainWindow):
             self.apply_taskbar_identity(self)
 
     def closeEvent(self, event):
+        self.pet.flush_defaults()
         if self.busy and self.pet.project is None:
             event.ignore()
             self.showMinimized()

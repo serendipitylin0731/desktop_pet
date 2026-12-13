@@ -426,5 +426,5 @@ class Library:
         return None
 
     def set(self, name, value):
+        write_json(self.settings_path, {**self.settings, name: value})
         self.settings[name] = value
-        write_json(self.settings_path, self.settings)

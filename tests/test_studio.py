@@ -1031,15 +1031,107 @@ class StudioTest(unittest.TestCase):
         self.assertNotIn("synthetic-key", ciphertext)
         self.assertEqual(load_key(ciphertext), "synthetic-key")
 
-    def test_desktop_intervals_sliders_and_tray_lifecycle(self):
-        p, ui, pet = self.add_pet(), self.ui, self.pet
+    def desktop_project(self):
+        p = self.add_pet()
         sprite = uuid4().hex
         src = p.portrait(sprite)
         src.parent.mkdir(parents=True)
         src.write_bytes(render_fixture())
         p.data.update(approved=sprite, portraits=[sprite])
         p.save()
-        ui.set_stage(2)
+        self.ui.set_stage(2)
+        return p
+
+    def test_desktop_settings_survive_close_tray_changes_and_cold_start(self):
+        p = self.desktop_project()
+        page, pet = self.ui.desktop_page, self.pet
+        page.start.click()
+        pet.move(75, 83)
+        page.scale.setValue(80)
+        page.opacity.setValue(75)
+        page.save.click()
+        self.ui.close()
+        self.assertFalse(self.ui.isVisible())
+
+        menu = QMenu()
+        pet.populate_menu(menu)
+        for title, value in (("大小", 122), ("透明度", 64)):
+            sub = next(m for m in menu.findChildren(QMenu) if m.title() == title)
+            sub.actions()[0].defaultWidget().slider.setValue(value)
+        next(a for a in menu.actions() if a.text() == "窗口穿透").trigger()
+        self.ui.open()
+        self.assertEqual((page.scale.value(), page.opacity.value(), page.through.isChecked()), (122, 64, True))
+        page.start.click()
+        self.ui.close()  # Leave before slider autosave has a chance to run.
+        saved = Library(self.base)
+        self.assertEqual(saved.settings["pet_defaults"], dict(scale=122, opacity=64, through=True, x=75, y=83))
+        self.assertEqual(saved.settings["active_project"], p.id)
+        pet.stop()
+        restored = DesktopPet(saved, lambda: None)
+        try:
+            self.assertTrue(restored.start(saved.lookup(saved.settings["active_project"])))
+            self.app.processEvents()
+            self.assertEqual((restored.x(), restored.y(), restored.width(), restored.height()), (75, 83, 292, 292))
+            self.assertEqual((restored.scale, restored.opacity, restored.through), (122, 64, True))
+            self.assertTrue(restored.windowHandle().flags() & Qt.WindowTransparentForInput)
+            if not self.app.platformName().startswith("wayland"):
+                self.assertAlmostEqual(restored.windowOpacity(), .64, delta=.01)
+            restored.tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+        finally:
+            restored.stop()
+            restored.deleteLater()
+        self.assertFalse(Library(self.base).settings["pet_defaults"]["through"])
+
+    def test_desktop_autosave_before_deploy_stop_and_explicit_clear(self):
+        self.library.set("pet_defaults", dict(scale=70, opacity=89, x=50, y=68, through=False))
+        self.desktop_project()
+        page, pet = self.ui.desktop_page, self.pet
+        page.scale.setValue(105)
+        page.opacity.setValue(57)
+        page.through.setChecked(True)
+        self.ui.set_stage(0)
+        self.ui.set_stage(2)
+        page.start.click()
+        self.assertEqual((pet.scale, pet.opacity, pet.through, pet.x(), pet.y()), (105, 57, True, 50, 68))
+        with patch.object(self.library, "set", wraps=self.library.set) as write:
+            for value in range(110, 135):
+                page.scale.setValue(value)
+            write.assert_not_called()
+            QTest.qWait(410)
+            write.assert_called_once_with("pet_defaults", dict(scale=134, opacity=57, x=50, y=68, through=True))
+        page.opacity.setValue(71)
+        page.stop.click()
+        self.assertIsNone(Library(self.base).settings["active_project"])
+        self.assertEqual(Library(self.base).settings["pet_defaults"]["opacity"], 71)
+        page.start.click()
+        self.assertEqual((pet.scale, pet.opacity, pet.through), (134, 71, True))
+        pet.set_opacity(61)
+        menu = QMenu()
+        pet.populate_menu(menu)
+        next(a for a in menu.actions() if a.text() == "清除默认启动项").trigger()
+        page.stop.click()
+        self.assertEqual(Library(self.base).settings["pet_defaults"], {})
+        page.start.click()
+        self.assertEqual((pet.scale, pet.opacity, pet.through), (100, 100, False))
+        self.assertFalse(pet.windowFlags() & Qt.WindowTransparentForInput)
+
+    def test_desktop_defaults_recover_from_invalid_state_and_write_failure(self):
+        self.library.set("pet_defaults", {"scale": None, "opacity": 3, "through": "false", "x": 2**42, "y": 10})
+        self.desktop_project()
+        page, pet = self.ui.desktop_page, self.pet
+        page.start.click()
+        self.assertEqual((pet.scale, pet.opacity, pet.through), (100, 30, False))
+        pet.set_opacity(64)
+        with patch("portrait_pet.store.write_json", side_effect=OSError("disk full")):
+            page.save.click()
+        self.assertIn("无法保存", self.ui.status_text.text())
+        self.assertEqual(self.library.settings["pet_defaults"]["opacity"], 3)
+        page.save.click()
+        self.assertEqual(Library(self.base).settings["pet_defaults"]["opacity"], 64)
+
+    def test_desktop_intervals_sliders_and_tray_lifecycle(self):
+        p, ui, pet = self.desktop_project(), self.ui, self.pet
+        sprite, src = p.approved, p.portrait(p.approved)
         page = ui.desktop_page
         self.assertFalse(page.intervals["posture"].isEnabled())
         self.assertFalse(page.intervals["outfit"].isEnabled())

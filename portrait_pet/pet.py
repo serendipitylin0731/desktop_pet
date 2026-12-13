@@ -17,6 +17,7 @@ from .widgets import PercentSlider
 class DesktopPet(QWidget):
     changed = Signal()
     appearance_changed = Signal()
+    save_failed = Signal(str)
 
     def __init__(self, library, open_studio):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -38,6 +39,11 @@ class DesktopPet(QWidget):
         self.scale = 100
         self.opacity = 100
         self.through = False
+        self._pending_defaults = None
+        self._save_timer = QTimer(self, interval=250, singleShot=True)
+        self._save_timer.timeout.connect(self.flush_defaults)
+        QApplication.instance().aboutToQuit.connect(self.flush_defaults)
+        self.appearance_changed.connect(self.remember_appearance)
         self.pending = False
         self.action_due = False
         self.drag_origin = None
@@ -73,20 +79,22 @@ class DesktopPet(QWidget):
         outfit = project.desktop_outfit()
         if not outfit.sprite:
             return False
-        already_running = self.project is not None
-        self.project = project
-        if not already_running:
-            settings = self.library.settings.get("pet_defaults", {})
+        if self.project is None:
+            # Restore the complete snapshot before enabling live saves. A
+            # partial restore must never overwrite the remaining settings.
+            settings = self.defaults()
             self.set_scale(settings.get("scale", 100))
             self.set_opacity(settings.get("opacity", 100))
-            self.set_through(bool(settings.get("through", False)))
+            self.set_through(settings.get("through") is True)
             available = QApplication.primaryScreen().availableGeometry()
             fallback = QPoint(available.right() - self.width() - 32, available.bottom() - self.height() - 26)
             x, y = settings.get("x"), settings.get("y")
-            saved = QPoint(x, y) if isinstance(x, int) and isinstance(y, int) else fallback
+            valid = all(type(n) is int and abs(n) < 2**30 for n in (x, y))
+            saved = QPoint(x, y) if valid else fallback
             visible = any(screen.availableGeometry().contains(saved + QPoint(self.width() // 2, self.height() // 2))
                           for screen in QApplication.screens())
             self.move(saved if visible else fallback)
+        self.project = project
         for timer in self.timers.values():
             timer.stop()
         self.pending = self.action_due = False
@@ -156,6 +164,7 @@ class DesktopPet(QWidget):
         self.tray.setIcon(pet_tray_icon(self.project, self.paths["idle_stand"][0]))
 
     def stop(self):
+        self.flush_defaults()
         self.hide()
         self.tray.hide()
         self.project = None
@@ -391,6 +400,11 @@ class DesktopPet(QWidget):
             self.moved = False
             self.system_drag = False
 
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self.isVisible() and event.pos() != event.oldPos():
+            self.remember_appearance()
+
     def mouseMoveEvent(self, event):
         if self.drag_origin is not None and event.buttons() & Qt.LeftButton:
             position = event.globalPosition().toPoint() - self.drag_origin
@@ -403,7 +417,9 @@ class DesktopPet(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
-            if self.drag_origin is not None and not self.moved:
+            if self.moved:
+                self.save_defaults()
+            elif self.drag_origin is not None:
                 self.random_action()
             self.drag_origin = None
             self.moved = False
@@ -445,8 +461,8 @@ class DesktopPet(QWidget):
         through.setChecked(self.through)
         through.triggered.connect(self.set_through)
         menu.addAction("设为默认启动项", self.save_defaults)
-        if self.library.settings.get("pet_defaults"):
-            menu.addAction("清除默认启动项", lambda: self.library.set("pet_defaults", {}))
+        if self.defaults():
+            menu.addAction("清除默认启动项", self.clear_defaults)
         menu.addSeparator()
         menu.addAction("打开工作台", self.open_studio)
         menu.addAction("退出工坊和桌宠", self.exit_app)
@@ -494,6 +510,41 @@ class DesktopPet(QWidget):
             self.show()
         self.appearance_changed.emit()
 
+    def defaults(self):
+        if self._pending_defaults is not None:
+            return self._pending_defaults
+        saved = self.library.settings.get("pet_defaults")
+        return saved if isinstance(saved, dict) else {}
+
+    def queue_defaults(self, settings):
+        # Share the latest values with the deployment page immediately, but
+        # coalesce a slider drag into a single atomic settings file update.
+        self._pending_defaults = settings
+        self._save_timer.start()
+
+    def remember_appearance(self):
+        if self.project is not None:
+            self.queue_defaults({"x": self.x(), "y": self.y(), "scale": self.scale,
+                                 "opacity": self.opacity, "through": self.through})
+
+    @Slot()
+    def flush_defaults(self):
+        self._save_timer.stop()
+        if self._pending_defaults is None:
+            return True
+        try:
+            if self._pending_defaults != self.library.settings.get("pet_defaults"):
+                self.library.set("pet_defaults", self._pending_defaults)
+        except OSError as error:
+            self.save_failed.emit(f"无法保存桌宠运行设置。{error}")
+            return False
+        self._pending_defaults = None
+        return True
+
     def save_defaults(self):
-        self.library.set("pet_defaults", {"x": self.x(), "y": self.y(), "scale": self.scale,
-                                          "opacity": self.opacity, "through": self.through})
+        self.remember_appearance()
+        return self.flush_defaults()
+
+    def clear_defaults(self):
+        self._pending_defaults = {}
+        self.flush_defaults()

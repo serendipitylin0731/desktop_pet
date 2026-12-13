@@ -702,7 +702,7 @@ class DesktopPage(QWidget):
         studio.pet.appearance_changed.connect(self.sync_live)
         control_layout.addWidget(self.through)
         control_layout.addWidget(studio.startup_box())
-        control_layout.addWidget(label("开启后可通过双击托盘图标恢复桌宠交互。", "small", wrap=True))
+        control_layout.addWidget(label("运行设置自动保存。双击托盘图标可关闭窗口穿透。", "small", wrap=True))
         control_layout.addWidget(label("自动行为 · 平均间隔", "cardTitle"))
         self.intervals = {}
         for kind, title in (("action", "触发动作"), ("posture", "变换姿势"), ("outfit", "切换服装")):
@@ -734,22 +734,28 @@ class DesktopPage(QWidget):
 
     def sync_settings(self):
         pet = self.studio.pet
-        saved = self.studio.library.settings.get("pet_defaults", {})
-        current = pet.project is self.studio.project
+        saved = pet.defaults()
+        current = pet.project is not None and pet.project is self.studio.project
         scale = pet.scale if current else saved.get("scale", 100)
         opacity = pet.opacity if current else saved.get("opacity", 100)
-        through = pet.through if current else saved.get("through", False)
+        through = pet.through if current else saved.get("through") is True
         with QSignalBlocker(self.scale), QSignalBlocker(self.opacity), QSignalBlocker(self.through):
             self.scale.setValue(percent_value(scale, SCALE_RANGE))
             self.opacity.setValue(percent_value(opacity, OPACITY_RANGE))
-            self.through.setChecked(bool(through))
+            self.through.setChecked(through)
 
     def sync_live(self):
-        if self.isVisible() and self.studio.pet.project is self.studio.project:
+        if self.studio.pet.project is not None and self.studio.pet.project is self.studio.project:
             self.sync_settings()
 
     def apply_live(self, setter, value):
-        if self.studio.pet.project is self.studio.project:
+        pet = self.studio.pet
+        if pet.project is None:
+            # Before the first deployment there is no window to take a
+            # snapshot of. Keep the saved position when editing the sliders.
+            pet.queue_defaults({**pet.defaults(), "scale": self.scale.value(),
+                                "opacity": self.opacity.value(), "through": self.through.isChecked()})
+        elif pet.project is self.studio.project:
             setter(value)
 
     def change_interval(self, kind, seconds):
