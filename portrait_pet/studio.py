@@ -1,4 +1,6 @@
 import sys
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
@@ -28,10 +30,12 @@ from .workflow import (Stopped, audit_sitting_anchor, make_motion, make_portrait
 
 
 STAGES = ("衣柜", "动作", "部署")
+MAX_PARALLEL_MOTIONS = 3
 
 
 class Studio(QMainWindow):
     motion_started = Signal(str, str)
+    motion_progress = Signal(str, str, str)
     motion_saved = Signal(str)
     variant_ready = Signal(str, str)
     transform_saved = Signal(str, str)
@@ -168,6 +172,7 @@ class Studio(QMainWindow):
         self.portrait_page = self.wardrobe_page.portrait
         self.variant_ready.connect(self.motion_page.variant_saved)
         self.motion_started.connect(self.motion_page.motion_started)
+        self.motion_progress.connect(self.motion_page.report_motion)
         self.motion_saved.connect(self.motion_page.motion_saved)
         self.transform_saved.connect(self.refresh_transform)
         self.views.addWidget(console)
@@ -227,6 +232,9 @@ class Studio(QMainWindow):
             index = field.findData(value)
             if index >= 0:
                 field.setItemText(index, name)
+        wardrobe.populate_outfit_rows()
+        wardrobe.refresh_directions()
+        wardrobe.refresh_controls()
         self.home.refresh()
 
     def enter_project(self, project):
@@ -513,6 +521,7 @@ class Studio(QMainWindow):
         self.start_job(task, done, panel.submit)
 
     def outfit_updated(self, outfit_id):
+        self.wardrobe_page.populate_outfit_rows()
         if self.wardrobe_page.selected_id() == outfit_id:
             self.portrait_page.refresh_versions()
             self.wardrobe_page.fill_pairs(self.project.outfit(outfit_id).sprite)
@@ -587,35 +596,73 @@ class Studio(QMainWindow):
                     self.motion_saved.emit("idle_sit")
                     if sync:
                         keys = project.motion_sync_plan(outfit.sprite, notes)
-        for key in keys:
-            revisions = {}
-            generated = set()
-            for outfit in outfits:
-                if cancelled.is_set():
-                    raise Stopped("已停止。已完成的动作已保存。")
-                if key not in revise and project.motion_paths(key, outfit.sprite):
+
+        def render(key, outfit):
+            def report(message):
+                self.motion_progress.emit(key, outfit.sprite, f"{outfit.name} · {message}")
+            return make_motion(project, outfit.sprite, MOTION_BY_KEY[key], provider,
+                               notes.get(key, ""), report, cancelled)
+
+        def requests():
+            for key in keys:
+                for index, outfit in enumerate(outfits):
+                    yield key, outfit, index == len(outfits) - 1
+
+        # Launch in queue order. Keep uncommitted results bounded, even if
+        # the first request is slow. Only this coordinator publishes versions.
+        todo = iter(requests())
+        upcoming = next(todo, None)
+        pending = deque()
+        revisions, generated = {}, set()
+        failure = None
+        with ThreadPoolExecutor(max_workers=MAX_PARALLEL_MOTIONS, thread_name_prefix="motion") as pool:
+            while upcoming or pending:
+                while upcoming and len(pending) < MAX_PARALLEL_MOTIONS and not failure and not cancelled.is_set():
+                    key, outfit, last = upcoming
+                    blocked = (key, *MOTION_BY_KEY[key].dependencies)
+                    if any(job[0] in blocked for job in pending):
+                        break
+                    if any(job[-1] and job[-1].done() and job[-1].exception() for job in pending):
+                        break
+                    future = None
+                    if key in revise or not project.motion_paths(key, outfit.sprite):
+                        self.motion_started.emit(key, outfit.sprite)
+                        future = pool.submit(render, key, outfit)
+                    pending.append((key, outfit, last, future))
+                    upcoming = next(todo, None)
+                if not pending:
+                    break
+                key, outfit, last, future = pending.popleft()
+                if future:
+                    try:
+                        version = future.result()
+                    except (RuntimeError, ValueError, OSError, MemoryError) as error:
+                        # Stop dispatching. Keep other successful requests already
+                        # in flight, so retrying won't charge for them again.
+                        failure = failure or error
+                        generated, revisions = set(), {}
+                        continue
+                    if key in revise:
+                        revisions[outfit.sprite] = version
+                    else:
+                        project.select_motion(key, version, outfit.sprite)
+                        self.variant_ready.emit(key, outfit.sprite)
+                    generated.add(outfit.sprite)
+                    count += 1
+                if not last:
                     continue
-                self.motion_started.emit(key, outfit.sprite)
-                motion = MOTION_BY_KEY[key]
-                def report(message):
-                    progress(f"{outfit.name} · {message}")
-                version = make_motion(project, outfit.sprite, motion, provider, notes.get(key, ""), report, cancelled)
-                if key in revise:
-                    revisions[outfit.sprite] = version
-                else:
-                    project.select_motion(key, version, outfit.sprite)
+                if revisions:
+                    project.select_motion_versions(key, revisions)
                     self.variant_ready.emit(key, outfit.sprite)
-                generated.add(outfit.sprite)
-                count += 1
-            if revisions:
-                project.select_motion_versions(key, revisions)
-                self.variant_ready.emit(key, outfits[-1].sprite)
-            self.motion_saved.emit(key)
-            if key == "idle_stand" and generated:
-                # Wait until all selected idle versions are active. One local
-                # rebuild then covers both endpoints, including batch edits.
-                plan = transform_sync_plan(project, generated)
-                self.sync_transforms(project, plan, progress, cancelled)
+                self.motion_saved.emit(key)
+                if key == "idle_stand" and generated and not cancelled.is_set():
+                    plan = transform_sync_plan(project, generated)
+                    self.sync_transforms(project, plan, progress, cancelled)
+                generated, revisions = set(), {}
+        if cancelled.is_set():
+            raise Stopped("已停止。已完成的动作已保存。")
+        if failure:
+            raise failure
         return count
 
     def submit_motions(self, keys, *, batch=False, trigger=None):
@@ -668,7 +715,7 @@ class Studio(QMainWindow):
 
         def done(_):
             self.wardrobe_page.change_pair()
-            self.status("变装帧已生成。播放预览后，可在桌面切换这两套服装。")
+            self.status("已生成双向变装帧，可并排预览。")
 
         self.start_job(task, done, self.wardrobe_page.submit_transform)
 

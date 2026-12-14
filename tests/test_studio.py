@@ -341,7 +341,15 @@ class StudioTest(unittest.TestCase):
         QTest.keyClick(page.tree, Qt.Key_Space)
         nod.setCheckState(0, Qt.Checked)
         self.assertEqual(page.selected_keys(), ["idle_stand", "jump", "nod"])
-        with patch("portrait_pet.workflow.generate", side_effect=[idle_pair_fixture(), pose_grid_fixture(3), RuntimeError("模拟失败")]):
+        # Both gestures can reach the provider first once standing is ready.
+        def generate(_provider, prompt, *_):
+            if MOTION_BY_KEY["nod"].direction in prompt:
+                raise RuntimeError("模拟失败")
+            if MOTION_BY_KEY["jump"].direction in prompt:
+                return pose_grid_fixture(3)
+            return idle_pair_fixture()
+
+        with patch("portrait_pet.workflow.generate", side_effect=generate):
             page.batch.click()
             self.wait_job()
         self.assertEqual(page.selected_keys(), ["nod"])
@@ -992,6 +1000,7 @@ class StudioTest(unittest.TestCase):
             wardrobe.submit_transform.click()
             try:
                 self.assertTrue(wardrobe.player.preview.spinner.isVisible())
+                self.assertTrue(wardrobe.player.reverse_preview.spinner.isVisible())
                 self.assertFalse(ui.notice.isVisible())
             finally:
                 self.wait_job()
@@ -1001,6 +1010,21 @@ class StudioTest(unittest.TestCase):
         self.assertTrue(wardrobe.next_motion.isVisible())
         frames = wardrobe.player.frames
         self.assertEqual(len(frames), TRANSFORM_COUNT)
+        player = wardrobe.player
+        self.assertEqual(player.reverse_frames, frames[::-1])
+        self.assertEqual(len(player.decode_paths), len(frames))
+        self.assertEqual(player.timer.interval(), 50)
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+        self.app.processEvents()
+        player.play.click()
+        for index in range(len(frames)):
+            if index:
+                player.tick()
+            self.assertEqual(player.preview.pixmap.cacheKey(), player.pixmaps[index].cacheKey())
+            self.assertEqual(player.reverse_preview.pixmap.cacheKey(), player.pixmaps[len(frames)-1-index].cacheKey())
+        self.assertFalse(player.timer.isActive())
+        player.timeline.setCurrentRow(5)
+        self.assertEqual(player.reverse_preview.pixmap.cacheKey(), player.pixmaps[len(frames)-6].cacheKey())
         self.assertIn(f"{TRANSFORM_COUNT} 帧", wardrobe.transform_status.text())
         self.assertEqual(frames[0].read_bytes(), a.portrait(a.approved).read_bytes())
         self.assertEqual(frames[-1].read_bytes(), a.portrait(outfit.sprite).read_bytes())
@@ -1079,6 +1103,65 @@ class StudioTest(unittest.TestCase):
         p.save()
         self.ui.set_stage(2)
         return p
+
+    def test_wardrobe_deployment_filters_tray_timers_and_restored_choice(self):
+        p = self.desktop_project()
+        o = p.create_outfit("花裙")
+        b = uuid4().hex
+        p.portrait(b).parent.mkdir(parents=True)
+        shutil.copyfile(p.portrait(p.approved), p.portrait(b))
+        p.add_portrait_candidate(o, b)
+        p.select_outfit_version(o, b)
+        self.ui.desktop_page.start.click()
+        self.ui.set_stage(0)
+        w = self.ui.wardrobe_page
+        w.refresh(o)
+        w.tabs.setCurrentIndex(1)
+        w.outfit_buttons[ORIGINAL_OUTFIT].click()
+        self.assertEqual(self.pet.sprite, b)
+        self.assertFalse(self.pet.outfit_timer.isActive())
+        self.assertFalse(self.pet.switch_outfit(ORIGINAL_OUTFIT))
+        self.assertFalse(w.outfit_buttons[o].isEnabled())
+        with self.assertRaises(ValueError):
+            p.set_outfit_enabled(o, False)
+        with self.assertRaises(ValueError):
+            p.set_desktop_outfit(ORIGINAL_OUTFIT)
+        saved = Library(self.base).lookup(p.id)
+        self.assertEqual(saved.desktop_outfit().id, o)
+        self.assertEqual(saved.enabled_outfits(), [saved.outfit(o)])
+        menu = QMenu()
+        self.pet.populate_menu(menu)
+        self.assertFalse(any(m.title() == "切换服装" for m in menu.findChildren(QMenu)))
+        w.select_row(w.outfit_rows[ORIGINAL_OUTFIT], 0)
+        self.assertEqual(w.selected_id(), ORIGINAL_OUTFIT)
+        self.assertFalse(w.wear.isEnabled())
+        self.assertEqual(w.source.count(), 2)
+        self.ui.set_stage(2)
+        self.assertFalse(self.ui.desktop_page.intervals["outfit"].isEnabled())
+        self.ui.set_stage(0)
+        w.outfit_buttons[ORIGINAL_OUTFIT].click()
+        self.assertTrue(w.wear.isEnabled())
+        self.assertEqual(len(p.enabled_outfits()), 2)
+        self.assertTrue(self.pet.outfit_timer.isActive())
+
+    def test_motion_queue_preserves_parallel_progress_for_each_action(self):
+        p = self.desktop_project()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        keys = ["heart", "wave", "nod"]
+        page.queue_motions({key: {p.approved} for key in keys})
+        for key in keys:
+            page.motion_started(key, p.approved)
+        for key in keys:
+            self.assertEqual(page.items[key].data(0, Qt.AccessibleDescriptionRole), "正在生成")
+            self.assertFalse(page.items[key].icon(0).isNull())
+            page.tree.setCurrentItem(page.items[key])
+            self.assertTrue(page.player.preview.spinner.isVisible())
+        page.motion_saved("heart")
+        self.assertEqual(set(page.active_jobs), set(keys[1:]))
+        self.assertTrue(page.spinner_timer.isActive())
+        page.clear_queue()
+        self.assertFalse(page.spinner_timer.isActive())
 
     def test_desktop_settings_survive_close_tray_changes_and_cold_start(self):
         p = self.desktop_project()

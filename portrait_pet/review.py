@@ -52,9 +52,10 @@ def motion_criteria(motion):
         # The four source tiles and the full animation have different frame
         # numbers. Judge contact on the hold, not during the reach.
         return (f"站姿推眼镜。全程{motion.count}帧，每帧{motion.frame_ms}毫秒。"
-                "F01至F05一只手抬起，F06手指经过脸颊下侧或下巴高度，此时尚未触镜。"
+                "F01至F06一只手从身侧经胸前抬向下巴。允许手指提前靠近镜框。"
                 "F08至F09指尖应碰到两片镜片之间的镜梁，眼镜小幅上移。没有眼镜时只轻触鼻梁，不新增镜框。"
-                "F10至F16复位。检查这段实际播放中有没有戳眼、偏离镜梁、动作错位、袖口断裂、手指异常或肢体数量错误。"
+                "F10至F16逐渐复位，允许从镜梁处起手。以两侧瞳孔间的中点定位镜梁，镜梁被指尖局部遮挡属于正常接触。"
+                "检查这段实际播放中有没有戳眼、偏离镜梁、动作错位、袖口断裂、手指异常或肢体数量错误。"
                 "检查另一只手和脚是否稳定。放大图用于核实指尖接触和对称性。")
     detail = (f"{motion.label}。{motion.direction} {motion.timing_hint} {MOTION_BEATS[motion.key]}"
               f" 全程{motion.count}帧，每帧{motion.frame_ms}毫秒。逐页顺序连续，跨页时不能重新开始动作。")
@@ -74,6 +75,17 @@ def motion_criteria(motion):
                    "沿下巴、颈部、衣领和肩线核对连接，拒绝头悬空、肩颈反向错位、双衣领或断开的半透明袖子。")
         if motion.key == "sit_rock":
             detail += " 对照F01、F05、F12、F16，检查左右侧倾时头肩同向，髋、膝与双脚固定，允许幅度很轻。"
+        elif motion.key in ("stretch", "cheer"):
+            detail += (" 举手超过头顶时轮廓最上端是手指，不能据此判定头部或躯干跳动。"
+                       "请跟踪发际、双眼、衣领和双鞋。若有眼镜，闭眼时镜框也必须完整保留。"
+                       "检查抬臂上行时有没有突然放下又举起，头部不能随手臂放大或缩小。")
+        elif motion.key == "sit_clap":
+            detail += (" F01至F05抬起两手，F06至F07第一次拍合，"
+                       "F08至F09分掌，F10至F11第二次拍合，F12至F16放回膝盖。侧坐时手掌会有透视遮挡，"
+                       "检查手掌能否接触并再分开，有无多手、断腕。不要要求两次击掌之间抱膝或眨眼。")
+        elif motion.key == "kiss":
+            detail += (" F01至F04抬手，F04至F06之间有明确触唇，随后转为掌心朝上向观众送出，"
+                       "F11至F16沿弧线收手。按掌心从面前翻到唇下前方的过程判断送出，检查是否换手或有重复的手。")
         elif motion.key in ("wave", "sit_wave"):
             detail += (" 逐格追踪同一只手。F02至F04经腰侧或胸前举起，掌心不能被裁掉。"
                        "F05至F12挥动两次，F13至F16原路放下。拒绝断腕、透明手、重复手掌或袖口缺手。")
@@ -200,21 +212,25 @@ def validate_motion(motion, frames):
         raise GenerationError("抱膝摇晃缺少左右侧倾，请从坐姿分别向两侧小幅摇动再复位。")
 
 
-def face_detail(frames, *, shoulders=False, seated_hands=False):
+def face_detail(frames, *, shoulders=False, seated_hands=False, kiss=False):
     # Full-body thumbnails are too small to tell a fingertip on the bridge
-    # of the glasses from one on the lips. Keep one crop for all four poses.
+    # of the glasses from one on the lips. Keep the same crop across poses.
     from .motion_frames import landmarks
     top, floor, center, *_ = landmarks(frames[0])
-    radius = round((floor - top) * (.36 if shoulders or seated_hands else .224))
-    x, y = round(center), round(top + (floor-top)*(.42 if shoulders or seated_hands else .315))
-    sheet = Image.new("RGBA", (radius * 4, (radius + 12) * 4))
+    wide = shoulders or seated_hands or kiss
+    radius = round((floor - top) * (.36 if wide else .224))
+    x, y = round(center), round(top + (floor-top)*(.42 if wide else .315))
+    cols = 3 if kiss else 2
+    sheet = Image.new("RGBA", (radius * 2 * cols, (radius + 12) * 4))
     draw = ImageDraw.Draw(sheet)
     numbers = (1, 5, 12, 16) if shoulders else (1, 6, 8, 9)
     if seated_hands:
         numbers = (1, 3, 5, 8)
+    elif kiss:
+        numbers = (4, 6, 7, 9, 12, 14)
     for i, number in enumerate(numbers):
         crop = frames[number-1].crop((x-radius, y-radius, x+radius, y+radius))
-        offset = i % 2 * radius*2, i // 2 * (radius+12)*2
+        offset = i % cols * radius*2, i // cols * (radius+12)*2
         sheet.paste(crop, offset)
         draw.text((offset[0], offset[1] + radius*2), f"F{number:02}", fill="black")
     return preview_uri(sheet.resize((sheet.width * 2, sheet.height * 2), Image.Resampling.LANCZOS),
@@ -321,7 +337,11 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
     elif len(frames) == GESTURE_COUNT and "坐姿手势近景" in criteria:
         content.append({"type": "text", "text": "坐姿手势近景，依次为F01、F03、F05、F08，请检查肩、肘、手指与动作接触点。"})
         content.append({"type": "image_url", "image_url": {"url": face_detail(frames, seated_hands=True)}})
-    elif len(frames) == GESTURE_COUNT and any(word in criteria for word in ("推眼镜", "惊讶", "嘟嘴", "飞吻")):
+    elif len(frames) == GESTURE_COUNT and "飞吻" in criteria:
+        content.append({"type": "text", "text": "以下为同一成品的手势近景，上排F04、F06、F07，下排F09、F12、F14。"
+                        "逐格对照指尖相对嘴唇、下巴、衣领的位置，以及手腕和袖口的连接。以完整画面判断手臂是否被裁切。"})
+        content.append({"type": "image_url", "image_url": {"url": face_detail(frames, kiss=True)}})
+    elif len(frames) == GESTURE_COUNT and any(word in criteria for word in ("推眼镜", "惊讶", "嘟嘴")):
         content.append({"type": "text", "text": "以下是上面同一成品的面部放大图，用于核对指尖接触和表情。"
                         "按格下方的原始帧号定位。只在动作顶点要求接触，起手、收手会经过其他位置。以手指最上端为指尖，不要误认指根或指节。"})
         content.append({"type": "image_url", "image_url": {"url": face_detail(frames)}})

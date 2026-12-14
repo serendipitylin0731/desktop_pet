@@ -543,6 +543,53 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual([id(frame) for frame in result],
                              [id(poses[i]) for i in (*range(9), 5, 6, 7, 3, 2, 1, 0)])
 
+    def test_contact_frames_keep_the_same_sleeve_and_repeat_the_clap(self):
+        from portrait_pet.motion_frames import align_reaching_hand, gesture_frames, steady_wave
+        base = Image.new("RGBA", (256, 256))
+        ImageDraw.Draw(base).rectangle((65, 12, 191, 235), fill="#80455a")
+        poses = [base.copy() for _ in range(9)]
+        for i, pose in enumerate(poses[1:], 1):
+            ImageDraw.Draw(pose).rectangle((145, 94, 171, 148), fill=(i*25, 85, 20))
+        clap = list(gesture_frames(MOTION_BY_KEY["sit_clap"], poses))
+        self.assertEqual(len(clap), 16)
+        for i in (5, 6, 7):
+            self.assertIs(clap[i], clap[i+4])
+        for pose in poses[5:]:
+            ImageDraw.Draw(pose).rectangle((105, 155, 140, 165), fill="red")
+        for pose in steady_wave(poses, True, False)[5:]:
+            self.assertEqual(pose.getpixel((120, 160)), base.getpixel((120, 160)))
+        with patch("portrait_pet.motion_frames.right_arm_moved",
+                   side_effect=[False, False, False, False, True, False, True, True]):
+            self.assertFalse(align_reaching_hand(poses, "glasses"))
+        self.assertEqual(poses[7].getpixel((165, 137)), poses[6].getpixel((165, 137)))
+        frames = list(gesture_frames(MOTION_BY_KEY["glasses"], poses))
+        self.assertEqual(len(frames), 16)
+        self.assertEqual(frames[7].tobytes(), frames[8].tobytes())
+        self.assertEqual(frames[-1].tobytes(), base.tobytes())
+
+    def test_seated_bow_and_stretch_use_the_idle_eyelids(self):
+        from portrait_pet.motion_frames import seated_bow, stretch_eyes
+        base = Image.new("RGBA", (256, 256))
+        draw = ImageDraw.Draw(base)
+        draw.rectangle((64, 20, 192, 225), fill="#f2c294")
+        for x in (108, 148):
+            draw.ellipse((x-8, 68, x+8, 82), fill="black")
+        closed = base.copy()
+        draw = ImageDraw.Draw(closed)
+        draw.rectangle((92, 62, 163, 84), fill="#f2c294")
+        for x in (108, 148):
+            draw.line((x-8, 77, x+8, 77), fill="black", width=2)
+        frames = list(stretch_eyes([closed]*16, base, closed))
+        self.assertEqual(frames[2].getpixel((108, 72)), base.getpixel((108, 72)))
+        self.assertEqual(frames[7].getpixel((108, 72)), closed.getpixel((108, 72)))
+        for dozing in (False, True):
+            frames = list(seated_bow(base, closed, closed, dozing))
+            self.assertEqual(len(frames), 16)
+            self.assertNotEqual(frames[7].tobytes(), base.tobytes())
+            for i, pose in enumerate(frames):
+                self.assertEqual(pose.tobytes(), frames[15-i].tobytes())
+                np.testing.assert_array_equal(np.asarray(pose)[154:], np.asarray(base)[154:])
+
     def test_rock_moves_head_and_shoulders_together_even_with_bad_redraws(self):
         from portrait_pet.motion_frames import key_pose_frames
         from portrait_pet.review import validate_motion

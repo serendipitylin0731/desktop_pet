@@ -15,11 +15,12 @@ class FrameDecoder(Worker):
     """Decode in playback order. QPixmap creation stays on the GUI thread."""
     decoded = Signal(int, QImage)
 
-    def __init__(self, paths, *, icon_size=None, target_size=None):
+    def __init__(self, paths, *, icon_size=None, target_size=None, order=None):
         super().__init__(self.decode)
         self.paths = paths
         self.icon_size = icon_size
         self.target_size = target_size
+        self.order = order if order is not None else range(len(paths))
 
     @Slot()
     def run(self):
@@ -30,22 +31,22 @@ class FrameDecoder(Worker):
             self.job = None
 
     def decode(self, progress, cancelled):
-        icons = []
-        for index, path in enumerate(self.paths):
+        icons = [None] * len(self.paths) if self.icon_size else []
+        for index in self.order:
             if cancelled.is_set():
                 break
-            image = QImage(str(path))
+            image = QImage(str(self.paths[index]))
             if self.target_size and not image.isNull():
                 image = image.scaled(self.target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.decoded.emit(index, image)
             if self.icon_size:
-                icons.append(image.scaled(self.icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                             if not image.isNull() else image)
+                icons[index] = (image.scaled(self.icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                                if not image.isNull() else image)
         return icons
 
 
 class FramePlayer(QWidget):
-    def __init__(self, empty, *, zoom_title=None, interval=FRAME_MS, selection=None):
+    def __init__(self, empty, *, zoom_title=None, interval=FRAME_MS, selection=None, paired=False):
         super().__init__()
         self.frames = []
         self.pixmaps = {}
@@ -62,7 +63,26 @@ class FramePlayer(QWidget):
         self.preview = Artboard(empty)
         self.preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.preview.setMinimumHeight(210)
-        layout.addWidget(self.preview, 1)
+        self.reverse_preview = None
+        self.reverse_frames = []
+        if paired:
+            self.reverse_preview = Artboard(empty)
+            self.titles = []
+            columns = horizontal(spacing=12)
+            for board in (self.preview, self.reverse_preview):
+                column = QVBoxLayout()
+                title = label("", "section")
+                title.setAlignment(Qt.AlignCenter)
+                title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                self.titles.append(title)
+                column.addWidget(title)
+                board.setMinimumSize(150, 195)
+                board.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+                column.addWidget(board, 1)
+                columns.addLayout(column, 1)
+            layout.addLayout(columns, 1)
+        else:
+            layout.addWidget(self.preview, 1)
         self.status = label("", "small")
         self.play = button("播放", self.toggle_play)
         self.previous = button("上一帧", partial(self.relative_frame, -1), "quiet")
@@ -85,7 +105,7 @@ class FramePlayer(QWidget):
         self.timeline.setMovement(QListView.Static)
         self.timeline.setIconSize(QSize(51, 51))
         self.timeline.setGridSize(QSize(63, 78))
-        self.timeline.setFixedHeight(96)
+        self.timeline.setFixedHeight(90 if paired else 96)
         self.timeline.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.timeline.currentRowChanged.connect(self.scrub)
         self.timeline.itemClicked.connect(lambda *_: self.pause())
@@ -96,14 +116,31 @@ class FramePlayer(QWidget):
         self.set_frames([])
         QApplication.instance().installEventFilter(self)
 
-    def set_frames(self, frames, *, hold_last=False):
+    def set_directions(self, source, target):
+        self.directions = (source, target)
+        self.fit_titles()
+
+    def fit_titles(self):
+        width = max(30, (self.width() - 120) // 4)
+        for title, names in zip(self.titles, (self.directions, self.directions[::-1])):
+            title.setToolTip("  →  ".join(names) if all(names) else "")
+            short = [title.fontMetrics().elidedText(name, Qt.ElideRight, width) for name in names]
+            title.setText("  →  ".join(short) if all(names) else "待选择服装")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.reverse_preview and hasattr(self, "directions"):
+            self.fit_titles()
+
+    def set_frames(self, frames, *, hold_last=False, reverse=None):
         self.hold_last = hold_last and len(frames) > 1
         self.play.setToolTip("从第一帧播放一次，停在最后一帧" if self.hold_last else "从第一帧播放一轮，然后回到第一帧")
         self.pause()
         if self.enlarged:
             self.enlarged.timer.setInterval(self.timer.interval())
-            self.enlarged.set_frames(frames, hold_last=self.hold_last)
-        if frames and frames == self.frames:
+            self.enlarged.set_frames(frames, hold_last=self.hold_last, reverse=reverse)
+        reverse = reverse or []
+        if frames and frames == self.frames and reverse == self.reverse_frames:
             with QSignalBlocker(self.timeline):
                 self.timeline.setCurrentRow(0)
             self.render_frame(0)
@@ -111,6 +148,18 @@ class FramePlayer(QWidget):
         self.stop_thumbnails()
         self.thumbnails_ready = False
         self.frames = frames
+        self.reverse_frames = reverse
+        # Both boards share a clock and a single decode cache. Older projects
+        # may have two independently rendered sequences of different lengths.
+        self.decode_paths = list(frames)
+        self.reverse_indices = []
+        if reverse and frames:
+            if reverse == frames[::-1]:
+                self.reverse_indices = list(reversed(range(len(frames))))
+            else:
+                self.decode_paths.extend(reverse)
+                self.reverse_indices = [len(frames) + round(i * (len(reverse) - 1) / max(len(frames) - 1, 1))
+                                        for i in range(len(frames))]
         self.pixmaps.clear()
         with QSignalBlocker(self.timeline):
             self.timeline.clear()
@@ -127,6 +176,8 @@ class FramePlayer(QWidget):
         if message:
             self.pause()
         self.preview.set_loading(message, waiting=waiting)
+        if self.reverse_preview:
+            self.reverse_preview.set_loading(message, waiting=waiting)
         if self.enlarged:
             self.enlarged.set_loading(message, waiting=waiting)
         self.refresh_controls()
@@ -139,7 +190,12 @@ class FramePlayer(QWidget):
     def start_thumbnails(self):
         if not self.frames or self.thumbnails_ready or self.thumbnail_job:
             return
-        job = FrameDecoder(self.frames, icon_size=self.timeline.iconSize())
+        order = None
+        if self.reverse_indices:
+            # Decode the two upcoming images together so the right board
+            # need not wait for the entire forward timeline on cold start.
+            order = list(dict.fromkeys(i for pair in enumerate(self.reverse_indices) for i in pair))
+        job = FrameDecoder(self.decode_paths, icon_size=self.timeline.iconSize(), order=order)
         self.thumbnail_job = job
         job.decoded.connect(self.cache_frame, Qt.QueuedConnection)
         job.succeeded.connect(self.show_thumbnails, Qt.QueuedConnection)
@@ -155,8 +211,9 @@ class FramePlayer(QWidget):
     def cache_frame(self, index, image):
         if self.thumbnail_job is not None and self.sender() is self.thumbnail_job and index not in self.pixmaps:
             self.pixmaps[index] = QPixmap.fromImage(image)
-            if self.timeline.currentRow() == index and not image.isNull():
-                self.preview.set_pixmap(self.pixmaps[index])
+            row = self.timeline.currentRow()
+            if row == index or (self.reverse_indices and self.reverse_indices[row] == index):
+                self.render_frame(row)
 
     def stop_thumbnails(self):
         if self.thumbnail_job:
@@ -181,19 +238,26 @@ class FramePlayer(QWidget):
         if self.thumbnail_job is None or self.sender() is not self.thumbnail_job:
             return
         self.thumbnails_ready = True
-        for index, image in enumerate(images):
+        for index, image in enumerate(images[:len(self.frames)]):
             self.timeline.item(index).setIcon(QIcon(QPixmap.fromImage(image)))
+
+    def display(self, board, index):
+        if index not in self.pixmaps and not (self.timer.isActive() and self.thumbnail_job):
+            self.pixmaps[index] = QPixmap(str(self.decode_paths[index]))
+        if index in self.pixmaps and not self.pixmaps[index].isNull():
+            board.set_pixmap(self.pixmaps[index])
 
     def render_frame(self, index):
         if self.frames:
-            if index not in self.pixmaps and not (self.timer.isActive() and self.thumbnail_job):
-                self.pixmaps[index] = QPixmap(str(self.frames[index]))
-            if index in self.pixmaps and not self.pixmaps[index].isNull():
-                self.preview.set_pixmap(self.pixmaps[index])
+            self.display(self.preview, index)
             self.status.setText(f"{index + 1:02}/{len(self.frames):02} 帧")
         else:
             self.preview.set_image()
             self.status.clear()
+        if self.reverse_indices:
+            self.display(self.reverse_preview, self.reverse_indices[index])
+        elif self.reverse_preview:
+            self.reverse_preview.set_image()
 
     def relative_frame(self, delta):
         self.pause()
@@ -227,7 +291,8 @@ class FramePlayer(QWidget):
         if not self.timer.isActive() or not self.frames:
             return
         index = (self.timeline.currentRow() + self.direction) % len(self.frames)
-        if self.sender() is self.timer and self.thumbnail_job and index not in self.pixmaps:
+        if self.sender() is self.timer and self.thumbnail_job and (
+                index not in self.pixmaps or (self.reverse_indices and self.reverse_indices[index] not in self.pixmaps)):
             return
         self.show_frame(index)
         if self.held_key is None and index == (len(self.frames) - 1 if self.hold_last else 0):
@@ -276,10 +341,12 @@ class FramePlayer(QWidget):
         dialog = StudioDialog(self, self.zoom_title)
         dialog.setSizeGripEnabled(True)
         screen = self.screen().availableGeometry()
-        dialog.resize(min(980, screen.width()), min(900, screen.height()))
-        self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval())
+        dialog.resize(min(1420 if self.reverse_preview else 980, screen.width()), min(900, screen.height()))
+        self.enlarged = large = FramePlayer(self.empty, interval=self.timer.interval(), paired=bool(self.reverse_preview))
+        if self.reverse_preview:
+            large.set_directions(*self.directions)
         dialog.body.addWidget(large)
-        large.set_frames(self.frames, hold_last=self.hold_last)
+        large.set_frames(self.frames, hold_last=self.hold_last, reverse=self.reverse_frames)
         if self.thumbnails_ready:
             large.pixmaps.update(self.pixmaps)
             for index in range(len(self.frames)):

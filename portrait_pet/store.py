@@ -241,9 +241,34 @@ class Project:
                         notes[key] = read_json(folder / "generation.json").get("note", "")
         return notes
 
+    def enabled_outfits(self):
+        disabled = self.data.get("disabled_outfits", ())
+        ready = [o for o in self.outfits() if o.sprite]
+        # Keep a usable fallback if an enabled portrait has been removed on disk.
+        return [o for o in ready if o.id not in disabled] or ready[:1]
+
+    def set_outfit_enabled(self, outfit_id, enabled):
+        with self._write_guard:
+            outfit = self.outfit(outfit_id)
+            if not outfit or not outfit.sprite:
+                raise ValueError("请先选用这套服装的立绘。")
+            disabled = set(self.data.get("disabled_outfits", ()))
+            if enabled:
+                disabled.discard(outfit_id)
+            else:
+                disabled.add(outfit_id)
+            available = [o.id for o in self.outfits() if o.sprite and o.id not in disabled]
+            if not available:
+                raise ValueError("至少保留一套可部署的服装。")
+            current = self.desktop_outfit().id
+            changes = {"disabled_outfits": sorted(disabled),
+                       "desktop_outfit": current if current in available else available[0]}
+            write_json(self.meta, {**self.data, **changes})
+            self.data.update(changes)
+
     def other_outfits(self, outfit_id, sprite):
-        return [outfit for outfit in self.outfits()
-                if outfit.id != outfit_id and outfit.sprite and outfit.sprite != sprite]
+        return [outfit for outfit in self.enabled_outfits()
+                if outfit.id != outfit_id and outfit.sprite != sprite]
 
     def mean_interval(self, kind):
         default = MEAN_INTERVALS[kind]
@@ -261,18 +286,16 @@ class Project:
             self.data["mean_intervals"] = values
 
     def desktop_outfit(self):
-        outfit = self.outfit(self.data.get("desktop_outfit"))
-        if outfit and outfit.sprite:
-            return outfit
-        return next((item for item in self.outfits() if item.sprite), self.outfit(ORIGINAL_OUTFIT))
+        ready = self.enabled_outfits()
+        return next((o for o in ready if o.id == self.data.get("desktop_outfit")),
+                    ready[0] if ready else self.outfit(ORIGINAL_OUTFIT))
 
     def set_desktop_outfit(self, outfit_id):
-        outfit = self.outfit(outfit_id)
-        if not outfit or not outfit.sprite:
-            raise ValueError("请先生成这套服装。")
         with self._write_guard:
+            if not any(o.id == outfit_id for o in self.enabled_outfits()):
+                raise ValueError("请先为这套服装选用立绘并开启部署。")
+            write_json(self.meta, {**self.data, "desktop_outfit": outfit_id})
             self.data["desktop_outfit"] = outfit_id
-            self.save()
 
     def assets_for(self, portrait, action):
         if not valid_id(portrait) or action not in MOTION_BY_KEY:
@@ -375,6 +398,8 @@ class Project:
     def transform_paths(self, source, target, *, allow_reverse=False):
         if not source or not target or source == target:
             return []
+        if allow_reverse:
+            return self.transform_pair(source, target)[0]
         folder = self.transform_dir(source, target)
         version = read_json(folder / "active.json").get("version")
         if valid_id(version):
@@ -392,7 +417,25 @@ class Project:
                 paths = []
             if paths:
                 return paths
-        return list(reversed(self.transform_paths(target, source))) if allow_reverse else []
+        return []
+
+    def transform_pair(self, source, target):
+        if not source or not target or source == target:
+            return [], []
+        forward = self.transform_paths(source, target)
+        backward = self.transform_paths(target, source)
+        if forward and backward:
+            # Older projects can have two independent clips. A fresh paired
+            # render supersedes both without deleting either version.
+            def revision(paths):
+                value = read_json(paths[0].parent / "generation.json").get("pair_revision")
+                return value if type(value) is int else 0
+            a, b = revision(forward), revision(backward)
+            if a > b:
+                backward = []
+            elif b > a:
+                forward = []
+        return forward or backward[::-1], backward or forward[::-1]
 
 
 class Library:

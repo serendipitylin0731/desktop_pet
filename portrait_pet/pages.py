@@ -314,8 +314,8 @@ class MotionPage(QWidget):
         self.group_buttons = {}
         self.generated = set()
         self.queued = {}  # Motion key -> outfit sprites still waiting for published frames.
-        self.running = None
-        self.running_sprite = None
+        self.active_jobs = {}
+        self.job_messages = {}
         self.progress = ""
         self.spinner_angle = 0
         self.spinner_timer = QTimer(self, interval=50)
@@ -440,7 +440,7 @@ class MotionPage(QWidget):
                     if item.checkState(0) == Qt.Checked:
                         available.add(key)
                     description = hint or "未生成"
-                if key == self.running:
+                if key in self.active_jobs:
                     description = "正在生成"
                 elif key in self.queued:
                     description = "等待生成"
@@ -455,7 +455,10 @@ class MotionPage(QWidget):
             select.setText("全选本组" if remaining else caption)
             select.setEnabled(has_outfits and remaining and not busy)
         count = sum(key not in done for done in self.coverage.values() for key in keys)
-        self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {count} 张" if keys else "先勾选所需的待机，再勾选动作")
+        if busy and self.queued:
+            self.batch_hint.setText(f"正在生成 {len(self.active_jobs)} 项 · 等待 {len(self.queued) - len(self.active_jobs)} 项")
+        else:
+            self.batch_hint.setText(f"已勾选 {len(keys)} 个 · 预计生成 {count} 张" if keys else "先勾选所需的待机，再勾选动作")
         self.batch.update_state(bool(keys and has_outfits))
         if self.key:
             motion = MOTION_BY_KEY[self.key]
@@ -504,7 +507,7 @@ class MotionPage(QWidget):
         elif key in self.candidate_missing:
             caption += " · 候选需重新同步" if key in self.candidate_stale else " · 候选待同步"
         item.setText(0, caption)
-        if key != self.running:
+        if key not in self.active_jobs:
             item.setIcon(0, self.generated_icon if done else QIcon())
         if not done and item.data(0, Qt.CheckStateRole) is None:
             item.setCheckState(0, Qt.Unchecked)
@@ -538,10 +541,24 @@ class MotionPage(QWidget):
         self.queued = pending
         self.update_badge()
 
+    @property
+    def running(self):
+        return next(iter(self.active_jobs), None)
+
+    @property
+    def running_sprite(self):
+        return self.active_jobs.get(self.running)
+
+    @Slot(str, str, str)
+    def report_motion(self, key, sprite, message):
+        if self.active_jobs.get(key) == sprite and self.studio.worker and not self.studio.worker.cancelled.is_set():
+            self.job_messages[key] = message
+            self.update_badge()
+
     @Slot(str, str)
     def motion_started(self, key, sprite):
-        self.running = key
-        self.running_sprite = sprite
+        self.active_jobs[key] = sprite
+        self.job_messages.pop(key, None)
         self.progress = ""
         self.queued.setdefault(key, set()).add(sprite)
         with QSignalBlocker(self.tree):
@@ -561,15 +578,18 @@ class MotionPage(QWidget):
             draw_spinner(painter, QRect(0, 0, side, side), self.spinner_angle)
         self.spinner_angle = (self.spinner_angle - 18) % 360
         with QSignalBlocker(self.tree):
-            self.items[self.running].setIcon(0, QIcon(image))
+            icon = QIcon(image)
+            for key in self.active_jobs:
+                self.items[key].setIcon(0, icon)
 
-    def stop_spinner(self):
-        self.spinner_timer.stop()
-        if self.running:
-            self.items[self.running].setData(0, Qt.UserRole + 1, None)
-        self.running = None
-        self.running_sprite = None
-        self.progress = ""
+    def stop_spinner(self, key=None):
+        for entry in (list(self.active_jobs) if key is None else [key]):
+            self.items[entry].setData(0, Qt.UserRole + 1, None)
+            self.active_jobs.pop(entry, None)
+            self.job_messages.pop(entry, None)
+        if not self.active_jobs:
+            self.spinner_timer.stop()
+            self.progress = ""
 
     def clear_queue(self):
         self.queued.clear()
@@ -588,8 +608,7 @@ class MotionPage(QWidget):
     @Slot(str)
     def motion_saved(self, key):
         with QSignalBlocker(self.tree):
-            if self.running == key:
-                self.stop_spinner()
+            self.stop_spinner(key)
         self.queued.pop(key, None)
         self.studio.portrait_page.refresh_controls()
         if key == self.key:
@@ -666,7 +685,7 @@ class MotionPage(QWidget):
         sprite = self.sprite
         pending = sprite in self.queued.get(self.key, ())
         preparing = not self.running and self.progress and self.key == next(iter(self.queued), None)
-        running = pending and (preparing or (self.key, sprite) == (self.running, self.running_sprite))
+        running = pending and (preparing or self.active_jobs.get(self.key) == sprite)
         if running:
             status = "正在生成"
         elif pending:
@@ -681,7 +700,11 @@ class MotionPage(QWidget):
             status = "未生成" if sprite else "先选用立绘"
         name = MOTION_BY_KEY[self.key].label
         self.motion_badge.setText(f"{name} · {status}")
-        message = (self.progress if running else "") or f"{name} · {status}"
+        message = f"{name} · {status}"
+        if running:
+            message = self.job_messages.get(self.key) or message
+        if pending and self.studio.worker and self.studio.worker.cancelled.is_set():
+            message = "正在停止，等待已发出的请求返回…"
         self.player.set_loading(message if pending else "", waiting=not running)
 
     def pause(self):

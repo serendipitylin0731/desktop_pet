@@ -81,11 +81,11 @@ class Motion:
             # Direct drawings for large arm travel, including the wrist turn.
             return tuple(range(9))
         if self.key == "kiss":
-            return (0, 2, 3, 4, 6, 9, 10, 11, 13)
+            return (0, 1, 3, 5, 6, 8, 10, 12, 14)
         if self.key == "sit_rock":
             return (0, 4, 8, 11)
-        if self.key == "glasses":
-            return (0, 3, 5, 7)
+        if self.key in ("glasses", "sit_clap"):
+            return tuple(range(9))
         return (0, 2, 4, 6)
 
     @property

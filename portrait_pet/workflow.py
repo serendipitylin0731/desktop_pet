@@ -1,5 +1,6 @@
 import json
 import re
+from time import time_ns
 from math import isqrt
 from pathlib import Path
 from shutil import copyfile, rmtree
@@ -8,7 +9,7 @@ from uuid import uuid4
 from PIL import Image
 
 from . import VERSION
-from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
+from .catalog import ASSETS, IDLE_BLINK_FRAMES, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
 from .outfit_frames import OutfitReview, OutfitSweep
@@ -118,11 +119,15 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
     work.mkdir(parents=True)
     try:
         anchors = {}
+        blink = None
         for key in motion.dependencies:
             paths = project.motion_paths(key, portrait)
             if not paths:
                 raise GenerationError(f"缺少这套服装的「{MOTION_BY_KEY[key].label}」，请先完成依赖动作。")
             anchors[key] = paths[0]
+            if motion.key in ("stretch", "sit_nod", "sit_doze") and not re.search(r"睁眼|睁开|闭眼|眨眼|摘.*眼镜", note):
+                with Image.open(paths[IDLE_BLINK_FRAMES[0]]) as frame:
+                    blink = frame.convert("RGBA")
         start_key, end_key = motion.postures
         start = anchors.get(start_key, project.portrait(portrait))
         end = anchors.get(end_key, start)
@@ -165,7 +170,8 @@ def make_motion(project, portrait, motion, provider, note, progress, cancelled):
                 from .motion_frames import key_pose_frames
                 progress(f"{motion.label} · 正在对齐固定部位并补齐中间帧")
                 with Image.open(start) as a, Image.open(end) as b:
-                    frames = key_pose_frames(motion, normalized, a.convert("RGBA"), b.convert("RGBA"), right_hand)
+                    frames = key_pose_frames(motion, normalized, a.convert("RGBA"), b.convert("RGBA"),
+                                             right_hand, blink=blink)
             frames = list(frames)
             if frames and not motion.is_idle:
                 for index, anchor in ((0, start), (-1, end)):
@@ -226,8 +232,8 @@ def transform_sync_plan(project, changed=None):
                 continue
             # Only the stored direction owns this clip. Reverse playback
             # reuses it and must not cause a second generation.
-            paths = project.transform_paths(source, target)
-            if not paths:
+            paths = project.transform_paths(source, target, allow_reverse=True)
+            if not paths or paths[0].parent.parent != project.transform_dir(source, target):
                 continue
             info = read_json(paths[0].parent / "generation.json")
             if info.get("model") != "local-outfit-sweep":
@@ -246,7 +252,7 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
     if cancelled.is_set():
         raise Stopped("已取消生成变装过程。")
     before, after = standing_anchor(project, source), standing_anchor(project, target)
-    progress("正在本地合成换装，核对两套服装的站姿……")
+    progress("正在核对双向变装的站姿……")
     with Image.open(before) as first, Image.open(after) as last:
         sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"), note)
     review = OutfitReview(sweep)
@@ -264,11 +270,12 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
                 save_png(frame, path)
             with Image.open(path) as saved:
                 review.check(saved)
-            progress(f"本地换装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
+            progress(f"双向变装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
         if cancelled.is_set():
             raise Stopped("已取消生成变装过程。")
         write_json(work / "generation.json", {
             "note": note, "model": "local-outfit-sweep", "renderer": VERSION,
+            "pair_revision": time_ns(),
             "anchors": transform_anchors(project, before, after),
             "count": TRANSFORM_COUNT, "frame_ms": TRANSFORM_FRAME_MS, "review": review.result(),
         })

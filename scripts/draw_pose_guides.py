@@ -117,10 +117,11 @@ def motion_pose(key, tile):
     if key == "kiss":
         touch = {**base, "er": (164, 119), "hr": (130, 86)}
         release = {**touch, "hr": (145, 91)}
-        extend = {**base, "er": (162, 118), "hr": (183, 97)}
+        extend = {**base, "er": (163, 118), "hr": (178, 98)}
+        retreat = {**base, "er": (167, 125), "hr": (186, 120)}
         lower = {**base, "er": (166, 135), "hr": (179, 149)}
         return pose_at([(0, base), (3, touch), (4, release), (6, extend),
-                        (7, extend), (8, lower)], tile), "pout" if 2 <= tile <= 5 else "neutral"
+                        (7, retreat), (8, lower)], tile), "pout" if 2 <= tile <= 5 else "neutral"
     if key == "cheer":
         waist = {**base, "hl": (99, 147), "hr": (157, 147)}
         ears = {**base, "el": (79, 111), "er": (177, 111), "hl": (85, 78), "hr": (171, 78)}
@@ -130,7 +131,8 @@ def motion_pose(key, tile):
     if key == "sit_clap":
         apart = {**base, "el": (99, 169), "er": (159, 169), "hl": (105, 154), "hr": (151, 154)}
         touch = {**apart, "hl": (120, 154), "hr": (136, 154)}
-        return pose_at([(0, base), (2, apart), (3, touch)], tile), "neutral"
+        halfway = {**base, "hl": (97, 165), "hr": (135, 166)}
+        return pose_at([(0, base), (2, halfway), (4, apart), (6, touch), (8, apart)], tile), "neutral"
     if key == "sit_heart":
         # Separate the fingertips before contact. Keep the hands clear of
         # the knees, and the head, hair and hem identical in every cell.
@@ -152,7 +154,8 @@ def motion_pose(key, tile):
         raised = {**base, "er": (x+36, y+57), "hr": (x+29, y+39)}
         approach = {**base, "er": (x+36, y+44), "hr": (x+17, y+24)}
         touch = {**base, "er": (x+34, y+42), "hr": (x+4, y+11)}
-        return (base, raised, approach, touch)[tile], "neutral"
+        waist = {**base, "hr": (x+29, y+72)}
+        return pose_at([(0, base), (2, waist), (4, raised), (5, approach), (7, touch)], tile), "neutral"
 
     expression = "neutral"
     if key == "surprised":
@@ -275,6 +278,11 @@ def main():
         for tile in range(len(motion.keyframes)):
             pose, expression = motion_pose(motion.key, tile)
             frame = figure(pose, expression)
+            if motion.key == "glasses" and tile >= 3:
+                x, y = pose["hr"]
+                marker = ImageDraw.Draw(frame)
+                marker.line((x, y, x-4, y-9), fill=COLORS["outline"], width=5)
+                marker.line((x, y, x-4, y-9), fill=COLORS["face"], width=3)
             if motion.key == "sit_heart":
                 mark_heart(frame, tile)
             origin = (tile % columns * CELL, tile // columns * CELL)

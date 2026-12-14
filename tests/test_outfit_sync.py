@@ -65,6 +65,70 @@ class OutfitSyncTest(unittest.TestCase):
         write_json(folder / "generation.json", {"model": model, "note": "银白 轻柔", "count": 25})
         write_json(root / "active.json", {"version": folder.name})
 
+    def test_pair_update_replaces_both_playback_directions_and_keeps_prior_on_cancel(self):
+        p, a, b = self.project, self.source, self.target
+        self.legacy_clip(a, b, "local-outfit-sweep")
+        self.legacy_clip(b, a, "other")
+        self.assertNotEqual(p.transform_pair(a, b)[0], p.transform_pair(a, b)[1][::-1])
+        for src, dst in [(a, b), (b, a)]:
+            make_transform(p, src, dst, None, "", self.progress, self.cancelled)
+            paths = p.transform_paths(src, dst)
+            self.assertEqual(p.transform_pair(src, dst), (paths, paths[::-1]))
+            self.assertEqual(p.transform_paths(dst, src, allow_reverse=True), paths[::-1])
+            self.assertFalse(transform_sync_plan(p))
+        old = p.transform_pair(a, b)
+        self.cancelled.set()
+        with self.assertRaises(Stopped):
+            make_transform(p, a, b, None, "", self.progress, self.cancelled)
+        self.assertEqual(p.transform_pair(a, b), old)
+
+    def test_parallel_sync_obeys_dependencies_and_commits_in_queue_order(self):
+        p, sprite = self.project, self.source
+        planned = ["idle_stand", "nod", "heart", "jump", "wave"]
+        barrier = threading.Barrier(3, timeout=5)
+        def render(project, version, motion, provider, note, report, cancel):
+            if motion.key == "idle_stand":
+                return self.idle(sprite, "teal")
+            self.assertTrue(project.motion_paths("idle_stand", version))
+            if motion.key in planned[1:4]:
+                barrier.wait()
+            else:
+                self.assertIn("nod", p.data["motion_versions"][sprite])
+            ident = uuid4().hex
+            write_json(p.assets_for(sprite, motion.key) / ident / "generation.json", {})
+            report("审核")
+            return ident
+        with patch("portrait_pet.studio.make_motion", side_effect=render):
+            count = Studio.generate_clips(self.studio, p, None, p.outfits()[:1], planned,
+                                          {}, set(), self.progress, self.cancelled, sync=True)
+        self.assertEqual(count, 5)
+        for signal in (self.studio.motion_started, self.studio.motion_saved):
+            self.assertEqual([call.args[0] for call in signal.emit.call_args_list], planned)
+        self.assertEqual(list(p.data["motion_versions"][sprite]), planned)
+
+    def test_parallel_sync_keeps_successful_siblings_and_stops_dispatch_on_failure_or_cancel(self):
+        p, sprite = self.project, self.source
+        p.select_motion("idle_stand", self.idle(sprite, "teal"), sprite)
+        planned = ["nod", "heart", "jump", "wave"]
+        for stop in [False, True]:
+            barrier = threading.Barrier(3, timeout=5)
+            def render(project, version, motion, provider, note, report, cancel):
+                barrier.wait()
+                if motion.key == "nod":
+                    if stop:
+                        cancel.set()
+                        raise Stopped("取消")
+                    raise RuntimeError("审核失败")
+                ident = uuid4().hex
+                write_json(p.assets_for(sprite, motion.key) / ident / "generation.json", {})
+                return ident
+            with patch("portrait_pet.studio.make_motion", side_effect=render) as make:
+                with self.assertRaises(Stopped if stop else RuntimeError):
+                    Studio.generate_clips(self.studio, p, None, p.outfits()[:1], planned,
+                                          {}, set(), self.progress, self.cancelled, sync=True)
+                self.assertEqual(make.call_count, 3)
+            self.assertEqual(set(p.data["motion_versions"][sprite]), {"idle_stand", "heart", "jump"})
+
     def test_only_enabled_complete_standing_versions_supply_endpoints(self):
         p, a, b = self.project, self.source, self.target
         p.select_motion("idle_stand", self.idle(a, "teal"), a)

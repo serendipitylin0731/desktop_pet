@@ -122,8 +122,8 @@ class DesktopPet(QWidget):
     def switch_outfit(self, outfit_id):
         if self.project is None or self.outfit_change is not None:
             return False
-        outfit = self.project.outfit(outfit_id)
-        if not outfit or not outfit.sprite or outfit.sprite == self.sprite:
+        outfit = next((o for o in self.project.enabled_outfits() if o.id == outfit_id), None)
+        if not outfit or outfit.sprite == self.sprite:
             return False
         self.outfit_timer.stop()
         self.outfit_change = outfit
@@ -440,7 +440,7 @@ class DesktopPet(QWidget):
         for motion in self.actions():
             action_menu.addAction(motion.label, partial(self.play_action, motion.key))
         action_menu.setEnabled(bool(action_menu.actions()))
-        ready = [outfit for outfit in self.project.outfits() if outfit.sprite] if self.project else []
+        ready = self.project.enabled_outfits() if self.project else []
         if len(ready) > 1:
             wardrobe = menu.addMenu("切换服装")
             for outfit in ready:
