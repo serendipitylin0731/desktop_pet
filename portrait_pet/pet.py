@@ -432,6 +432,10 @@ class DesktopPet(QWidget):
 
     def populate_menu(self, menu):
         menu.clear()
+        if self.project is None:
+            menu.addAction("打开工作台", self.open_studio)
+            menu.addAction("退出工坊和桌宠", self.exit_app)
+            return
         action_menu = menu.addMenu("动作")
         for motion in self.actions():
             action_menu.addAction(motion.label, partial(self.play_action, motion.key))

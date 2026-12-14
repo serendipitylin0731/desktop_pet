@@ -331,7 +331,7 @@ class Studio(QMainWindow):
     def startup_box(self):
         box = QCheckBox("开机自动启动")
         box.setEnabled(sys.platform == "win32")
-        box.setToolTip("登录 Windows 时启动宠映工坊，恢复上次部署的桌宠")
+        box.setToolTip("登录 Windows 时在后台恢复桌宠，工作台可从托盘打开")
         try:
             box.setChecked(startup.enabled())
         except OSError:
@@ -367,9 +367,10 @@ class Studio(QMainWindow):
         entry.setAccessibleName("火山方舟 API Key")
         entry.setPlaceholderText("填写火山方舟 API Key")
         layout.addWidget(entry)
-        remember = QCheckBox("用当前 Windows 账户加密保存密钥")
+        remember = QCheckBox("用当前 Windows 账户加密保存密钥", dlg)
         remember.setChecked(bool(self.library.settings.get("api_key")))
-        remember.setVisible(sys.platform == "win32")
+        if sys.platform != "win32":
+            remember.hide()
         layout.addWidget(remember)
         layout.addWidget(label("Seedream 模型或推理接入点", "cardTitle"))
         models = combo("Seedream 模型")

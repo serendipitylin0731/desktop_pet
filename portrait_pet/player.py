@@ -68,7 +68,8 @@ class FramePlayer(QWidget):
         self.previous = button("上一帧", partial(self.relative_frame, -1), "quiet")
         self.next = button("下一帧", partial(self.relative_frame, 1), "quiet")
         self.zoom = button("放大", self.open_zoom, "quiet")
-        self.zoom.setVisible(bool(zoom_title))
+        if not zoom_title:
+            self.zoom.hide()
         self.previous.setToolTip("← 或小键盘 4，长按按原速后退")
         self.next.setToolTip("→ 或小键盘 6，长按按原速前进")
         controls = horizontal(self.play, self.previous, self.next, self.status, None, self.zoom)

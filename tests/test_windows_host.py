@@ -3,12 +3,75 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from portrait_pet import windows_host
 
 
 class WindowsHostTest(unittest.TestCase):
+    def test_native_splash_is_skipped_on_login_and_when_reopening(self):
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            splash = Mock()
+            with patch.object(main, "sys", platform="win32"), \
+                    patch.object(sys, "argv", ["main.py", "--startup", "--data-dir", tmp]), \
+                    patch.dict(sys.modules, {"portrait_pet.windows_splash": splash}), \
+                    patch("portrait_pet.application.main", return_value=0) as run:
+                self.assertEqual(main.main(), 0)
+                run.assert_called_once_with(Path(tmp), True, False, None)
+                (Path(tmp) / "studio.lock").touch()
+                sys.argv.remove("--startup")
+                self.assertEqual(main.main(), 0)
+                run.assert_called_with(Path(tmp), False, False, None)
+                splash.StartupPopup.assert_not_called()
+
+    def test_login_waits_for_an_explicit_request_before_creating_editor(self):
+        from portrait_pet import application
+        from portrait_pet.store import Library
+
+        # Keep a real GUI context for Qt's icon loader and local server,
+        # while replacing the blocking application event loop below.
+        app = application.QApplication.instance() or application.QApplication([])
+        for state in ("active", "no portrait", "empty"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                library = Library(folder)
+                if state != "empty":
+                    library.set("active_project", library.create("测试桌宠").id)
+                with patch.object(application, "QApplication") as qt, \
+                        patch.object(application, "taskbar_identity") as identity, \
+                        patch.object(application, "qt_startup_popup") as splash, \
+                        patch("portrait_pet.theme.apply_theme"), \
+                        patch("portrait_pet.pet.DesktopPet") as desktop, \
+                        patch("portrait_pet.studio.Studio") as editor:
+                    pet = desktop.return_value
+                    pet.project = None
+
+                    def restore(project):
+                        if state == "active":
+                            pet.project = project
+                        return pet.project is not None
+
+                    pet.start.side_effect = restore
+                    qt.return_value.platformName.return_value = app.platformName()
+                    application.main(folder, True, False)
+                    splash.assert_not_called()
+                    identity.assert_not_called()
+                    editor.assert_not_called()
+                    if state == "empty":
+                        pet.start.assert_not_called()
+                    else:
+                        pet.start.assert_called_once()
+                    if state != "active":
+                        pet.tray.show.assert_called_once()
+                    open_studio = desktop.call_args.args[1]
+                    open_studio()
+                    open_studio()
+                    editor.assert_called_once()
+                    self.assertEqual(editor.return_value.open.call_count, 2)
+                    self.assertEqual(pet.exit_app, editor.return_value.safe_quit)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows launch popup")
     def test_launch_popup_is_visible_before_workbench_and_closed_on_failure(self):
         import main

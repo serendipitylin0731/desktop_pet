@@ -142,14 +142,12 @@ def main(folder, startup, dark, popup=None):
     font.setPointSizeF(10.5)
     app.setFont(font)
     app.setWindowIcon(QIcon(str(ASSETS / "app.ico")))
-    if popup is None:
-        popup = qt_startup_popup(dark)
     folder.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(str(folder.resolve()).casefold().encode()).hexdigest()[:16]
     server_name = f"YingPetStudio-{key}"
     lock = QLockFile(str(folder / "studio.lock"))
     lock.setStaleLockTime(0)
-    if not lock.tryLock(1500):
+    if not lock.tryLock(100):
         if not startup:
             socket = QLocalSocket()
             socket.connectToServer(server_name)
@@ -157,43 +155,57 @@ def main(folder, startup, dark, popup=None):
                 socket.write(b"show")
                 socket.flush()
                 socket.waitForBytesWritten(800)
-        popup.close()
+        if popup is not None:
+            popup.close()
         return 0
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.UserAccessOption)
     QLocalServer.removeServer(server_name)
     server.listen(server_name)
 
-    # These modules also load the image processing stack. Show the popup and
-    # accept single-instance connections before paying that startup cost.
+    if not startup and popup is None:
+        popup = qt_startup_popup(dark)
+
     from portrait_pet.pet import DesktopPet
-    from portrait_pet.studio import Studio
 
     library = Library(folder)
     active = library.lookup(library.settings.get("active_project"))
-    pet = DesktopPet(library, lambda: studio.open())
-    studio = Studio(library, pet)
-    if app.platformName() == "windows":
-        studio.apply_taskbar_identity = taskbar_identity(folder)
-        studio.apply_taskbar_identity(studio)
-    pet.exit_app = studio.safe_quit
+    studio = None
+    ready = FirstPaint(popup) if popup is not None else None
+
+    def open_studio():
+        nonlocal studio
+        if studio is None:
+            # Defer the editor and its taskbar window until explicitly opened.
+            from portrait_pet.studio import Studio
+            studio = Studio(library, pet)
+            pet.exit_app = studio.safe_quit
+            if app.platformName() == "windows":
+                studio.apply_taskbar_identity = taskbar_identity(folder)
+                studio.apply_taskbar_identity(studio)
+            if ready is not None:
+                studio.installEventFilter(ready)
+        studio.open()
+
+    pet = DesktopPet(library, open_studio)
 
     def bring_forward():
         while server.hasPendingConnections():
             connection = server.nextPendingConnection()
             connection.disconnectFromServer()
             connection.deleteLater()
-        studio.open()
+        open_studio()
 
     server.newConnection.connect(bring_forward)
-    ready = FirstPaint(popup)
-    studio.installEventFilter(ready)
     if startup:
-        pet.installEventFilter(ready)
+        from portrait_pet.theme import apply_theme
+        apply_theme(dark)
     if active:
         pet.start(active)
-    if startup and pet.project:
-        studio.showMinimized()
-    else:
-        studio.open()
+    if not startup:
+        open_studio()
+    elif pet.project is None:
+        # An empty or unavailable library still needs an entry point and an
+        # exit action, without opening a window on every Windows login.
+        pet.tray.show()
     return app.exec()

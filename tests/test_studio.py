@@ -7,10 +7,10 @@ from pathlib import Path
 from uuid import uuid4
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QHelpEvent, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionViewItem, QSystemTrayIcon, QToolTip, QWidget
 
 from portrait_pet.catalog import FRAME_MS, IDLE_FRAME_MS, MOTION_BY_KEY, TRANSFORM_COUNT
 from portrait_pet.console import load_console_portrait
@@ -128,6 +128,38 @@ class StudioTest(unittest.TestCase):
         self.app.processEvents()
         popup.close.assert_called_once_with()
         target.close()
+
+    def test_page_changes_never_show_standalone_controls(self):
+        # A transient window can disappear within a single event-loop turn.
+        # Observe every Show event instead of checking only the final screen.
+        shown = []
+
+        class Watcher(QObject):
+            def eventFilter(self, widget, event):
+                if event.type() == QEvent.Show and isinstance(widget, QWidget) and widget.isWindow():
+                    shown.append((type(widget).__name__, widget.windowTitle()))
+                return False
+
+        watcher = Watcher()
+        self.app.installEventFilter(watcher)
+        self.addCleanup(self.app.removeEventFilter, watcher)
+        p = self.desktop_project()
+        ui = self.ui
+        for _ in range(2):
+            ui.set_stage(0)
+            ui.wardrobe_page.tabs.setCurrentIndex(1)
+            self.assertTrue(ui.wardrobe_page.player.zoom.isVisible())
+            ui.wardrobe_page.tabs.setCurrentIndex(0)
+            ui.set_stage(1)
+            self.assertTrue(ui.motion_page.player.zoom.isVisible())
+            ui.set_stage(2)
+            ui.show_home()
+            ui.enter_project(p)
+            self.wait_open()
+        self.assertEqual(shown, [])
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
+        ui.provider_dialog()
+        self.assertEqual(shown, [("StudioDialog", "生图设置 · 火山方舟")])
 
     def test_open_console_animates_while_reading_and_preserves_the_selected_pet(self):
         ui = self.ui

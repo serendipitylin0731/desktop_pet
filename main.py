@@ -19,7 +19,9 @@ def main():
     options, _ = parser.parse_known_args()
     dark = read_json(options.data_dir / "settings.json").get("theme") == "dark"
     popup = None
-    if sys.platform == "win32":
+    # Background logins and requests to reopen the running workbench must
+    # never paint the native splash, even before Qt has finished importing.
+    if sys.platform == "win32" and not options.startup and not (options.data_dir / "studio.lock").exists():
         from portrait_pet.windows_splash import StartupPopup
         popup = StartupPopup(dark)
         if not popup.show():
