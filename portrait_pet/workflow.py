@@ -12,7 +12,7 @@ from .catalog import ASSETS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS
 from .idle import idle_frames
 from .imaging import atlas_tiles, jpeg_uri, material, portrait_image, save_png, target_photo
 from .outfit_frames import OutfitReview, OutfitSweep
-from .prompts import motion_prompt, portrait_prompt
+from .prompts import motion_prompt, portrait_prompt, portrait_requirements
 from .review import inspect_art, motion_criteria, validate_motion
 from .seedream import GenerationError, data_uri, generate
 from .store import ORIGINAL_OUTFIT, read_json, write_json
@@ -22,7 +22,7 @@ class Stopped(GenerationError):
     pass
 
 
-def reviewed_frames(provider, prompt, images, criteria, references, render, progress, cancelled):
+def reviewed_frames(provider, prompt, images, criteria, references, render, progress, cancelled, requirements=()):
     feedback = []
     for attempt in range(1, 4):
         if cancelled.is_set():
@@ -30,6 +30,8 @@ def reviewed_frames(provider, prompt, images, criteria, references, render, prog
         correction = " 上次独立审核发现以下问题，请逐项修正：" + "；".join(feedback[-1]) if feedback else ""
         if feedback:
             progress(f"正在按审核意见修正，第 {attempt} 次生成……")
+            if requirements:
+                correction += " 仍从同一底图出发，同时完成所有原始要求。"
         raw = generate(provider, prompt + correction, images, "2048x2048")
         if cancelled.is_set():
             raise Stopped("已停止生成。")
@@ -38,10 +40,11 @@ def reviewed_frames(provider, prompt, images, criteria, references, render, prog
         except (GenerationError, ValueError) as error:
             issues = [str(error)]
         else:
-            progress("正在逐帧独立审核姿态、动作、衣着与构图……")
+            progress(f"正在逐项核对 {len(requirements)} 条立绘要求……" if requirements else
+                     "正在逐帧独立审核姿态、动作、衣着与构图……")
             if cancelled.is_set():
                 raise Stopped("已停止生成。")
-            issues = inspect_art(provider, criteria, references, frames)
+            issues = inspect_art(provider, criteria, references, frames, requirements)
             if cancelled.is_set():
                 raise Stopped("已停止生成。")
             if not issues:
@@ -52,22 +55,35 @@ def reviewed_frames(provider, prompt, images, criteria, references, render, prog
 
 
 def make_portrait(project, provider, note, previous, cancelled, outfit_id=ORIGINAL_OUTFIT, progress=lambda _: None):
-    source, selection = project.photo_paths(outfit_id)
-    with Image.open(source) as image:
-        photo = image.convert("RGB")
-    mask = None
-    if selection.is_file():
-        with Image.open(selection) as image:
-            mask = image.convert("L")
-    selected = mask is not None and bool(mask.getbbox())
-    images = [jpeg_uri(target_photo(photo, mask)), data_uri((ASSETS / "style.png").read_bytes(), "png"),
-              data_uri((ASSETS / "proportion.png").read_bytes(), "png")]
-    if previous:
-        images.append(data_uri(project.portrait(previous).read_bytes(), "png"))
-    frames, review = reviewed_frames(provider, portrait_prompt(note, selected, previous), images,
-                                     "图1是目标人物，忽略虚化背景。核对脸型、发型、眼睛遮挡、衣着和配饰。"
-                                     "三头身Q版，全身含双鞋均入画。半身照可以合理补全下半身。用户调整：" + note,
-                                     images[:1], lambda raw: [portrait_image(raw)], progress, cancelled)
+    requirements = portrait_requirements(note)
+    selected = False
+    if previous and requirements:
+        # A local edit should not compete with the original photo or other characters.
+        images = [data_uri(project.portrait(previous).read_bytes(), "png")]
+        criteria = ("参考1是修改前的立绘。对比修改前后，只在用户未要求变化的部位核对身份、表情、"
+                    "服装配饰与姿势。与原图相同不能证明修改已完成。")
+    else:
+        source, selection = project.photo_paths(outfit_id)
+        with Image.open(source) as image:
+            photo = image.convert("RGB")
+        mask = None
+        if selection.is_file():
+            with Image.open(selection) as image:
+                mask = image.convert("L")
+        selected = mask is not None and bool(mask.getbbox())
+        images = [jpeg_uri(target_photo(photo, mask)), data_uri((ASSETS / "style.png").read_bytes(), "png"),
+                  data_uri((ASSETS / "proportion.png").read_bytes(), "png")]
+        if previous:
+            images.append(data_uri(project.portrait(previous).read_bytes(), "png"))
+        criteria = ("参考1是目标人物照片，忽略虚化背景。半身照可以合理补全下半身。"
+                    "只在用户未要求修改的部位核对脸型、发型、眼睛遮挡、衣着和配饰。")
+    criteria += "成品为三头身Q版，全身含双鞋均入画。"
+    if requirements:
+        criteria += "用户的完整要求：" + note
+    frames, review = reviewed_frames(provider, portrait_prompt(note, selected, previous), images, criteria,
+                                     images[:1], lambda raw: [portrait_image(raw)], progress, cancelled, requirements)
+    if requirements:
+        review["requirements"] = requirements
     image = frames[0]
     version = uuid4().hex
     path = project.portrait(version)

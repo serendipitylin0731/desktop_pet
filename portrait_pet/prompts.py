@@ -1,3 +1,5 @@
+import re
+
 from .catalog import IDLE_BREATH_FRAMES
 
 
@@ -29,31 +31,57 @@ MOTION_BEATS = {
     "sit_clap": "双手从侧坐抱膝抬到胸前，掌面平行相向，分开、合掌、分开，再轻合一次，最终放回膝上。每次合掌只有两只手，双脚始终指向画面左侧。",
     "sit_chin": "侧坐姿势先稳住同侧膝盖，再把肘放在膝上，手掌从下方托住脸颊；短停后松开、手回到膝上。头部不转动，手腕不能穿过下巴。",
 }
+PORTRAIT_LAYOUT = (
+    "只画一名三头身Q版人物，正面自然站立，双臂放松。人物居中，头顶到双鞋完整入画，四周留白。"
+    "背景统一为纯色荧光洋红 #FF00FF，不画渐变、地面、投影、文字、边框或对比图，人物本身不使用荧光洋红。"
+)
+
 PORTRAIT_PROMPT = (
     "只描绘图1的目标人物，图2的不同角色仅展示线条、眼睛高光和上色方式。"
     "图3的灰模确定三头身比例和站姿，头顶到下巴占全高三分之一，躯干和双腿占三分之二。"
     "保持适中的头部大小和清晰腿长。"
-    "依次核对发际线、分缝与发尾、眉眼距离、嘴角和可见配饰，用Q版轮廓归纳特征。保留衣领、袖口、腰线、鞋型与面料层次，手脚轮廓分开清晰。"
-    "准确保留图1的脸型、发型发色、肤色、服装配色和神态。眼镜、胡须和饰品仅在原照可见时保留。"
-    "保留眼睛的可见数量、睁闭状态和遮挡。闭眼保留眼睑弧线；刘海、眼罩或侧脸遮住的眼睛保持不可见。"
-    "保留全身照的裤裙与鞋；半身照按上衣风格合理补全。"
+    "只对用户未指定修改的细节按图1还原，包括发际线、分缝、发尾、脸型、眉眼距离、嘴角、肤色、配饰、"
+    "眼睛的睁闭状态和遮挡、衣领、袖口、腰线、服装配色、裤裙和鞋型。闭眼画成眼睑弧线。半身照按上衣风格合理补全。"
     "采用图2细而柔和的深棕线稿、精细发丝、暖调肤色和克制的柔和阴影，二维手绘贴纸风。"
-    "仅对睁开且可见的眼睛描绘玻璃感高光。身体正面自然站立，保留图1头部朝向，双臂放松，人物居中，头顶到鞋底全部入画，四周留白。"
-    "背景为无渐变的荧光洋红色 #FF00FF，蓝红同样鲜亮，禁止地面、地影、道具、文字、边框。"
-    "除背景外避免使用荧光洋红，贴近原服装色但降低其饱和度。"
+    "仅对睁开且可见的眼睛描绘玻璃感高光。"
 )
 
 
+def portrait_requirements(note):
+    """Keep the user's wording and translate ambiguous edits into visible results."""
+    parts = [s.strip() for s in re.split(r"[，,。；;\n]+", note) if s.strip()]
+    if not parts:
+        return [note.strip()] if note.strip() else []
+    bare = re.search(r"(?:不要|不用|不留|去掉|去除|取消|移除|没有|无)(?:前面|额前|前额|原来)?的?刘海", note)
+    alternative = re.search(r"(?:改成|换成|留|加上|剪成).{0,6}(?:齐|斜|薄|八字|空气|法式|侧分)刘海", note)
+    for i, part in enumerate(parts):
+        if bare and not alternative and bare[0] in part and not re.search(r"(?:不要|别|不想)(?:去掉|去除|移除|取消)", part):
+            parts[i] += ("。两侧眉毛上方直到自然发际线都是完整露出的额头。前发从发根往后梳，沿太阳穴外侧垂下，"
+                         "额前不留任何横扫或斜盖眉毛的发片。只在中间露一个三角形仍不合格")
+        if (re.search(r"(?:两边|两侧|左右).{0,6}披", part) and not re.search(r"不|别", part)
+                and not re.search(r"短发|齐耳|保留.{0,4}辫", note)):
+            parts[i] += ("。左右各有一束自然松散的长发从耳侧沿脸颊外缘披落到肩前，"
+                         "两边都散开，不编辫、不扎束")
+    return parts
+
+
 def portrait_prompt(note, selected, previous):
-    prompt = PORTRAIT_PROMPT
+    goals = portrait_requirements(note)
+    prompt = ""
+    if goals:
+        prompt = (f"本次必须实现的外观要求：{note.strip()}\n"
+                  "下列部位一律按文字重画，即使与参考图不同。其余部位沿用参考图。\n"
+                  + "\n".join(f"{i}. {goal}" for i, goal in enumerate(goals, 1)) + "\n")
+        if previous:
+            return (prompt + "图1是唯一的编辑底图。直接在这张立绘上修改上述部位，原来与要求冲突的形状和线条必须完全替换。"
+                    "除指定修改及其直接遮挡关系外，锁定人物身份、五官、表情、配饰、服装花纹、鞋子、"
+                    "头身比例、姿势、线稿和配色，不新增装饰。输出修改后的完整立绘。\n" + PORTRAIT_LAYOUT)
+    prompt += PORTRAIT_PROMPT
     if selected:
         prompt += " 仅绘制图1中清晰的选中人物，忽略周围虚化的人物和背景。"
     if previous:
-        prompt += (" 图4是上次预览的立绘，以它的构图、头身比例、线色和已经准确的特征为微调底稿。"
-                   "优先落实本次明确要求调整的部位；与本次照片冲突的脸部细节、发型、表情、服装和配饰以图1为准。")
-    if note.strip():
-        prompt += f" 本次调整：{note.strip()}"
-    return prompt
+        prompt += " 图4是上次预览的立绘，延续它的构图、头身比例和线色。"
+    return prompt + PORTRAIT_LAYOUT
 
 
 def playback_timing(frame_ms, count):

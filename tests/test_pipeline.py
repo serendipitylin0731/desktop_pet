@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from portrait_pet.catalog import ASSETS, IDLE_BREATH_FRAMES, MOTIONS, MOTION_BY_KEY, TRANSFORM_COUNT, TRANSFORM_FRAME_MS, generation_order
 from portrait_pet.idle import idle_frames
 from portrait_pet.imaging import atlas_tiles, load_photo, portrait_image, target_photo
+from portrait_pet.prompts import portrait_prompt, portrait_requirements
 from portrait_pet.seedream import GenerationError, Provider, data_uri
 from portrait_pet.review import inspect_art
 from portrait_pet.store import Library, write_json
@@ -112,6 +113,83 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
                 self.assertEqual(request.get_header("Authorization"), "Bearer review-key")
 
+    def test_portrait_edit_uses_only_preview_and_retries_unmet_requests(self):
+        note = "前面不用刘海，头发向两边披下来"
+        base = "b" * 32
+        path = self.project.portrait(base)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(render_fixture())
+        original = path.read_bytes()
+        self.review.side_effect = [["第一项未完成，眉毛上方仍有一整片斜发"], []]
+        # No source photo exists. Corrections must keep using the user's
+        # selected version, not the previous failed attempt or a style sample.
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture(background="#ff00ff")) as api:
+            version = make_portrait(self.project, self.config, note, base, self.cancelled)
+        self.assertEqual(api.call_count, 2)
+        for call in api.call_args_list:
+            prompt, refs = call.args[1:3]
+            self.assertEqual(refs, [data_uri(original, "png")])
+            self.assertIn(note, prompt)
+            self.assertIn("露出的额头", prompt)
+            self.assertIn("两边都散开", prompt)
+            self.assertNotIn("图2", prompt)
+            self.assertNotIn("以图1为准", prompt)
+        self.assertIn("仍有一整片斜发", api.call_args.args[1])
+        self.assertEqual(self.review.call_args.args[2], refs)
+        self.assertEqual(self.review.call_args.args[4], portrait_requirements(note))
+        self.assertEqual(path.read_bytes(), original)
+        info = self.project.portrait_info(version)
+        self.assertEqual((info["base"], info["note"]), (base, note))
+        self.assertEqual(info["review"]["attempts"], 2)
+        self.assertEqual(info["review"]["requirements"], portrait_requirements(note))
+
+    def test_custom_portraits_support_photo_and_unrelated_appearance_changes(self):
+        self.assertIn("露出的额头", portrait_prompt("不要前面的刘海，改成头发向两边披下来", False, None))
+        for note in ("不要去掉刘海", "不要齐刘海，改成空气刘海", "去掉眼镜，换成蓝色鞋子"):
+            self.assertNotIn("露出的额头", portrait_prompt(note, False, "preview"))
+        note = "换成深蓝色外套\n去掉眼镜，保留发夹"
+        goals = ["换成深蓝色外套", "去掉眼镜", "保留发夹"]
+        self.assertEqual(portrait_requirements(note), goals)
+        self.project.source.write_bytes(render_fixture())
+        self.project.selection.write_bytes(render_fixture())
+        with patch("portrait_pet.workflow.generate", return_value=render_fixture()) as api:
+            first = make_portrait(self.project, self.config, note, None, self.cancelled)
+            prompt, refs = api.call_args.args[1:3]
+            self.assertEqual(len(refs), 3)
+            self.assertIn("选中人物", prompt)
+            self.assertLess(prompt.index(note), prompt.index("图1"))
+            self.assertEqual(self.review.call_args.args[4], goals)
+            make_portrait(self.project, self.config, "", first, self.cancelled)
+            self.assertEqual(len(api.call_args.args[2]), 4)
+            self.assertIn("图4", api.call_args.args[1])
+
+    def test_portrait_review_requires_evidence_for_every_change(self):
+        image = Image.new("RGBA", (48, 64), "teal")
+        goals = ["去掉眼镜", "袖口换成白色"]
+        first = {"id": 1, "met": True, "observed": "鼻梁上没有镜框"}
+        second = {"id": 2, "met": True, "observed": "双侧袖口均为白色"}
+        for checks, valid in (([first, second], True), ([first], False), ([first, first], False),
+                              ([first, dict(second, observed="")], False), (None, False),
+                              ([first, dict(second, met="true")], False)):
+            verdict = {"passed": True, "issues": [], "checks": checks}
+            body = {"choices": [{"message": {"content": json.dumps(verdict)}}]}
+            with patch("portrait_pet.review.urllib.request.urlopen", return_value=BytesIO(json.dumps(body).encode())) as api:
+                if not valid:
+                    with self.assertRaises(GenerationError):
+                        inspect_art(self.config, "立绘", [], [image], goals)
+                    continue
+                self.assertEqual(inspect_art(self.config, "立绘", [], [image], goals), [])
+                messages = json.loads(api.call_args.args[0].data)["messages"]
+                self.assertNotIn("影响播放", messages[0]["content"])
+                self.assertIn("袖口换成白色", messages[1]["content"][0]["text"])
+                self.assertEqual(sum(c["type"] == "image_url" for c in messages[1]["content"]), 2)
+        verdict = {"passed": True, "issues": [], "checks": [first, dict(second, met=False, observed="袖口仍是黑色")]}
+        body = {"choices": [{"message": {"content": json.dumps(verdict)}}]}
+        with patch("portrait_pet.review.urllib.request.urlopen", return_value=BytesIO(json.dumps(body).encode())):
+            issues = inspect_art(self.config, "立绘", [], [image], goals)
+            self.assertIn("袖口仍是黑色", issues[0])
+            self.assertIn("袖口换成白色", issues[0])
+
     def test_selection_crops_and_prioritizes_target(self):
         source = Image.new("RGB", (1200, 600), "#365314")
         ImageDraw.Draw(source).rectangle((700, 0, 1199, 599), fill="#b45309")
@@ -151,8 +229,8 @@ class PipelineTest(unittest.TestCase):
             first = make_portrait(self.project, self.config, "保留围巾", None, self.cancelled)
             next_version = make_portrait(self.project, self.config, "保留嘴角微笑", first, self.cancelled)
         self.assertIn("围巾", api.call_args_list[0].args[1])
-        self.assertIn("睁闭状态和遮挡", api.call_args.args[1])
-        self.assertEqual(len(api.call_args.args[2]), 4)
+        self.assertIn("睁闭状态和遮挡", api.call_args_list[0].args[1])
+        self.assertEqual(api.call_args.args[2], [data_uri(self.project.portrait(first).read_bytes(), "png")])
         self.project.data.update(portraits=[first, next_version], approved=first)
         self.project.save()
         for key in ("idle_stand", "idle_sit", "jump", "stand2sit", "stretch"):

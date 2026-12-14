@@ -83,15 +83,28 @@ class PortraitPage(QWidget):
         pair.addWidget(right, 1)
         layout.addLayout(pair, 1)
         prompt, prompt_layout = card("本次立绘提示词")
-        self.note = textarea("可选，例如保留圆框眼镜和原表情，半身照补上深色长裤与帆布鞋。")
+        self.note = textarea("选填，可分行写要求。例如去掉刘海，头发从两侧自然披到肩前，保留眼镜。")
         self.note.setAccessibleName("本次立绘提示词")
         prompt_layout.addWidget(self.note)
         self.revise = QCheckBox("参考预览中的版本")
         self.revise.setChecked(True)
+        self.revise.setToolTip("填写要求后只修改当前预览立绘。取消勾选可从照片重新生成。")
         self.submit = GenerationButton(studio, "生成立绘", studio.submit_portrait, hint="生成一个新的立绘候选版本，可反复调整提示词。")
+        self.has_photo = False
+        self.revise.toggled.connect(self.update_submit)
+        self.note.textChanged.connect(self.update_submit)
         self.sync = GenerationButton(studio, "同步动作", studio.sync_outfit_motions, style="")
         prompt_layout.addLayout(horizontal(self.revise, None, self.submit, self.sync))
         layout.addWidget(prompt)
+
+    def editing_preview(self):
+        return bool(self.revise.isChecked() and self.versions.currentData() and self.note.toPlainText().strip())
+
+    def update_submit(self):
+        if self.editing_preview():
+            self.submit.update_state(True, "按预览修改", "只发送当前立绘，按提示词修改并逐项审核。")
+        else:
+            self.submit.update_state(self.has_photo)
 
     def toggle_brush(self, enabled):
         self.source.set_brush_mode(enabled)
@@ -151,7 +164,8 @@ class PortraitPage(QWidget):
         self.source.setEnabled(not busy)
         self.clear.setEnabled(has_selection and not busy)
         self.show_mask.setEnabled(has_selection)
-        self.submit.update_state(exists)
+        self.has_photo = exists
+        self.update_submit()
         self.note.setEnabled(not busy)
         selected = self.versions.currentData()
         self.approve.setEnabled(bool(selected and selected != approved) and not busy)

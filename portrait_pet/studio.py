@@ -488,9 +488,10 @@ class Studio(QMainWindow):
         p = self.project
         outfit_id = self.wardrobe_page.selected_id()
         source, _ = p.photo_paths(outfit_id)
-        if self.busy or not source.is_file() or not self.check_provider():
-            return
         panel = self.portrait_page
+        editing = panel.editing_preview()
+        if self.busy or (not editing and not source.is_file()) or not self.check_provider():
+            return
         note = panel.note.toPlainText().strip()
         if len(note) > 300:
             self.status("本次调整提示词请控制在 300 字以内。", True)
@@ -499,7 +500,7 @@ class Studio(QMainWindow):
         provider = self.provider
 
         def task(progress, cancelled):
-            progress("正在根据这套服装的照片生成全身立绘……")
+            progress("正在按要求修改预览立绘……" if editing else "正在根据这套服装的照片生成全身立绘……")
             return make_portrait(p, provider, note, previous, cancelled, outfit_id, progress)
 
         def done(version):
