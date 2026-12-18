@@ -468,6 +468,30 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("F08至F09", criteria)
         self.assertNotIn("第四格", criteria)
 
+    def test_nod_preserves_face_and_raised_hands_hold_one_apex(self):
+        from portrait_pet.motion_frames import key_pose_frames
+        base = Image.new("RGBA", (256, 256))
+        pen = ImageDraw.Draw(base)
+        pen.ellipse((80, 20, 176, 103), fill="#f2c294")
+        pen.rectangle((99, 95, 157, 224), fill="blue")
+        pen.rectangle((101, 67, 111, 75), fill="black")
+        peak = base.copy()
+        ImageDraw.Draw(peak).rectangle((100, 55, 154, 87), fill="red")
+        for key in ("nod", "cheer", "stretch", "jump"):
+            motion = MOTION_BY_KEY[key]
+            poses = [base] * len(motion.keyframes)
+            poses[-1] = peak
+            frames = list(key_pose_frames(motion, poses, base, base))
+            self.assertEqual(len(frames), 16)
+            self.assertEqual(frames[7].tobytes(), frames[8].tobytes())
+            if key == "jump":
+                self.assertLess(frames[11].getbbox()[3], frames[12].getbbox()[3])
+                self.assertLess(frames[12].getbbox()[3], frames[13].getbbox()[3])
+            if key == "nod":
+                self.assertNotEqual(frames[7].tobytes(), base.tobytes())
+                self.assertEqual(frames[7].getpixel((106, 77))[:3], (0, 0, 0))
+                self.assertEqual(frames[7].getpixel((130, 69)), base.getpixel((130, 69)))
+
     def test_ordinary_motion_timing_and_final_frame_review(self):
         from portrait_pet.motion_frames import key_pose_frames
         from portrait_pet.prompts import motion_prompt

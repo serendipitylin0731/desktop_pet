@@ -295,6 +295,55 @@ def _posture_track(motion, start, end):
     return targets, progress, reach
 
 
+def posture_heads(frames, targets, progress, standing_height):
+    """Move facial features on a single path between the actual idle drawings."""
+    # Register the endpoint heads in the same local coordinates. The torso,
+    # joint motion and supporting hands still come from the drawn key poses.
+    h = standing_height
+    radius, margin = round(.36*h), round(.04*h)
+    y, x = np.indices((round(.48*h), radius*2), dtype=np.float32)
+    grid = np.stack((x, y), axis=2)
+
+    def head(image, target):
+        top, _, cx = target[:3]
+        rgba = cv2.remap(np.asarray(image.convert("RGBa")), x + cx-radius, y + top-margin,
+                         cv2.INTER_LINEAR)
+        return Image.frombytes("RGBa", (x.shape[1], x.shape[0]), rgba.tobytes()).convert("RGBA")
+
+    a, b = head(frames[0], targets[0]), head(frames[-1], targets[-1])
+    forward, backward = displacement(a, b), displacement(b, a)
+    def collar(frame, target):
+        top, _, cx = map(round, target[:3])
+        radius = round(.15*h)
+        y0 = top + round(.35*h)
+        band = np.asarray(frame.getchannel("A"))[y0:top+round(.46*h), max(0,cx-radius):cx+radius]
+        widths = (band > 128).sum(axis=1)
+        return y0 - top + int(np.argmin(widths))
+
+    initial, final = collar(frames[0], targets[0]), collar(frames[-1], targets[-1])
+    rows, cols = np.indices((frames[0].height, frames[0].width), dtype=np.float32)
+    side = np.clip((abs(x-radius)/h-.07)/.08, 0, 1)
+    for i, frame in enumerate(frames):
+        if i in (0, len(frames)-1):
+            yield frame
+            continue
+        t = float(abs(progress[i]-progress[0]))
+        face = tween(a, b, forward, backward, grid, t, changing_appearance=True)
+        top, _, cx = targets[i, :3]
+        neck = initial + (final-initial)*t
+        delta = np.clip(collar(frame, targets[i])-neck, -.06*h, .06*h)
+        # Match both ends of the neck before compositing. Taper to zero
+        # well above the legs, preserving the support foot and shoe angle.
+        mix = np.clip((.65 - (rows-top)/h)/.22, 0, 1)
+        mix *= np.clip(((rows-top)/h - .24)/.12, 0, 1)
+        pixels = cv2.remap(np.asarray(frame.convert("RGBa")), cols, (rows+mix*delta).astype(np.float32), cv2.INTER_LINEAR)
+        result = Image.frombytes("RGBa", frame.size, pixels.tobytes()).convert("RGBA")
+        edge = neck + (.01+.028*side)*h
+        mask = Image.fromarray(np.uint8(255*np.clip((edge+margin-y)/(.015*h), 0, 1)))
+        result.paste(face, (round(cx)-radius, round(top)-margin), mask)
+        yield result
+
+
 def posture_frames(motion, poses):
     # A four-drawing source can be recovered from frames 1/16/25/40 of a
     # legacy clip. New sheets explicitly draw the joint changes at nine keys.
@@ -516,12 +565,12 @@ def steady_wave(poses, seated, right_hand):
     return [*poses[:5], *(Image.composite(pose, poses[4], mask) for pose in poses[5:])]
 
 
-def seated_bow(start, drawing, blink, dozing):
+def seated_bow(start, drawing, blink, dozing, *, standing=False):
     """Use the drawn head inclination, tapering to zero above the resting arms."""
     from .idle import closed_eyes
     top, floor, cx, *_ = landmarks(start)
     height = floor - top
-    target = head_motion(drawing, start, "sit_doze" if dozing else "sit_nod")
+    target = head_motion(drawing, start, "nod" if standing else "sit_doze" if dozing else "sit_nod")
     # Measure the bow in the face interior. Never cross-fade two silhouettes
     # of the same glasses, hair clips or long hair draped over a shoulder.
     flow = displacement(start, target)
@@ -529,7 +578,10 @@ def seated_bow(start, drawing, blink, dozing):
                 max(0, round(cx-.16*height)):round(cx+.16*height)]
     dx, dy = np.median(band, axis=(0, 1))
     dx = np.clip(dx, -.022*height, .022*height)
-    dy = np.clip(dy, .036*height, .057*height) * (1.1 if dozing else 1)
+    if standing:
+        dx, dy = 0, np.clip(dy, .026*height, .032*height)
+    else:
+        dy = np.clip(dy, .036*height, .057*height) * (1.1 if dozing else 1)
     closed = start
     if dozing:
         try:
@@ -538,13 +590,13 @@ def seated_bow(start, drawing, blink, dozing):
             closed = closed_eyes(start, drawing, True)
     y, x = np.indices((start.height, start.width), dtype=np.float32)
     depth = (y-top)/height
-    neck = np.clip((.59-depth)/.19, 0, 1)
+    neck = np.clip((.48-depth)/.17 if standing else (.59-depth)/.19, 0, 1)
     weight = neck*neck*(3 - 2*neck)
     # The face rotates down a little farther than the crown.
-    vertical = weight * (.55 + .45*np.clip(depth/.35, 0, 1))
+    vertical = weight * (.32 + .68*np.clip(depth/(.28 if standing else .35), 0, 1))
     outward = [start]
-    for i in range(1, 7):
-        t = i/6
+    for i in range(1, 8):
+        t = i/7
         amount = t*t*(3 - 2*t)
         pose = closed if dozing and i >= 4 else start
         pixels = cv2.remap(np.asarray(pose.convert("RGBa")), x - amount*dx*weight,
@@ -554,13 +606,52 @@ def seated_bow(start, drawing, blink, dozing):
         frame.paste(start.crop((0, edge, start.width, start.height)), (0, edge))
         outward.append(frame)
     yield from outward
-    yield outward[-1]
-    yield outward[-1]
     yield from reversed(outward)
+
+
+def center_jump(base, drawing, index):
+    frame = _align_jump_face(base, drawing, index)
+    # Leave the ground as the legs straighten. On the return stroke
+    # the knees then bend immediately on contact, without a standing beat.
+    if index in (3, 4):
+        _, top, _, floor = base.getbbox()
+        rise = min(frame.getbbox()[1], round((floor-top) * (.012 if index == 3 else .032)))
+        lifted = Image.new("RGBA", frame.size)
+        lifted.paste(frame, (0, -rise))
+        return lifted
+    return frame
+
+
+def _align_jump_face(base, drawing, index):
+    # A raised hand can become the highest point. Match the eyes instead
+    # of using either wrist to place the face during flight.
+    top, floor, cx, *_ = landmarks(base)
+    height = floor - top
+    x, y = round(cx), round(top + .27*height)
+    rx, ry = round(.14*height), round(.04*height)
+    patch = gray(base)[max(0, y-ry):y+ry, max(0, x-rx):x+rx]
+    if patch.size == 0 or patch.std() < 5:
+        return drawing
+    result = cv2.matchTemplate(gray(drawing), patch, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (left, upper) = cv2.minMaxLoc(result)
+    if score < .55 or abs(left+rx-x) > .05*height:
+        return drawing
+    dy = height * (0, .029, .055, .013, -.025, -.072, -.113, -.132)[index]
+    if abs(upper+ry-y-dy) > .055*height:
+        return drawing
+    rows, cols = np.indices((base.height, base.width), dtype=np.float32)
+    weight = np.clip((floor-rows-.17*height)/(.43*height), 0, 1)
+    mx = cols + (left+rx-x)*weight
+    my = rows + (upper+ry-y-dy)*weight
+    pixels = cv2.remap(np.asarray(drawing.convert("RGBa")), mx, my, cv2.INTER_CUBIC)
+    return Image.frombytes("RGBa", drawing.size, pixels.tobytes()).convert("RGBA")
 
 
 def key_pose_frames(motion, candidates, start, end, right_hand=False, *, blink=None):
     key = motion.key
+    if key == "nod":
+        yield from seated_bow(start, candidates[-1], None, False, standing=True)
+        return
     if key in ("sit_nod", "sit_doze") and blink is not None:
         yield from seated_bow(start, candidates[-1], blink, key == "sit_doze")
         return
@@ -572,20 +663,21 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False, *, blink=N
     if motion.is_transition:
         if len(candidates) != len(motion.keyframes):
             raise GenerationError("站坐切换需要九格完整原画，请按三行三列绘制每个过渡姿势。")
-        targets, _, _ = _posture_track(motion, start, end)
+        targets, progress, _ = _posture_track(motion, start, end)
         poses = [start]
         for k, candidate in zip(motion.keyframes[1:-1], candidates[1:-1]):
             ref = int(k >= motion.count / 2)
             top, bottom = targets[k, :2]
             poses.append(register_pose(candidate, (start, end)[ref], motion.postures[ref] == "idle_sit", top, bottom))
-        yield from posture_frames(motion, [*poses, end])
+        frames = list(posture_frames(motion, [*poses, end]))
+        yield from posture_heads(frames, targets, progress, max(targets[:, 1]-targets[:, 0]))
         return
 
     poses = [start]
     seated = motion.postures[0] == "idle_sit"
     for i, candidate in enumerate(candidates[1:], 1):
         top, bottom = start_top, start_bottom
-        if key in SEATED_REACHES and i == 8:
+        if key in (*SEATED_REACHES, "jump", "stretch", "cheer") and i == 8:
             # A second rendering at contact can shift the fingertip by an
             # entire eye. Hold the exact same drawing for both frames.
             break
@@ -608,7 +700,7 @@ def key_pose_frames(motion, candidates, start, end, right_hand=False, *, blink=N
             target[1] = bottom
             target[2] = landmarks(start)[2]
             target[3:] += target[2] - source[2]
-            registered = align_posture(registered, target)
+            registered = center_jump(start, align_posture(registered, target), i)
         elif key not in ("glasses", "kiss"):
             registered = constrain_pose(registered, start, key, right_hand, tile=i)
         poses.append(registered)
@@ -682,10 +774,7 @@ def gesture_frames(motion, poses, right_hand=False):
         steps.append((halfway - 1, len(poses) - 1))
     frames = list(interpolate_poses(poses, steps))
     # Mirror the actual drawings and inbetweens for the return trip.
-    if key in ("jump", "stretch", "cheer"):
-        # Tiles 8 and 9 show the same apex from the original drawings.
-        frames += frames[halfway-2::-1]
-    elif len(frames) == halfway:
+    if len(frames) == halfway:
         frames += frames[::-1]
     if key == "surprised":
         frames = surprise_face(frames, start, poses[-1], motion.keyframes[-1])

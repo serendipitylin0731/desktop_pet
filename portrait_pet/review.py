@@ -61,7 +61,9 @@ def motion_criteria(motion):
               f" 全程{motion.count}帧，每帧{motion.frame_ms}毫秒。逐页顺序连续，跨页时不能重新开始动作。")
     if motion.is_transition:
         marks = [f"F{i+1:02}" for i in motion.keyframes]
-        detail += f" {POSTURE_REVIEW}。注意两页交界的F16至F17，重心和支撑必须连续。"
+        detail += (f" {POSTURE_REVIEW}。注意两页交界的F16至F17，重心和支撑必须连续。"
+                   "核对双眼至下巴的距离以及下巴和衣领之间是否出现重叠的脸、断层或空隙。"
+                   "逐格沿撑地手腕追踪到膝盖，拒绝中间断手、双腕残影或手掌直接从地面跳到膝上。")
         if motion.key == "stand2sit":
             detail += (f"{marks[1]}至{marks[3]}从微屈膝到深蹲，{marks[4]}转膝，{marks[5]}手掌撑地，"
                        f"{marks[6]}臀部接触地面，{marks[7]}至{marks[8]}收手抱膝。")
@@ -152,9 +154,23 @@ def check_cadence(motion, frames):
     repeated = motion.key in ("wave", "sit_wave", "sit_clap", "sit_rock")
     if not repeated:
         pops = np.flatnonzero((adjacent > .035) & (skip < .32 * adjacent))
+        if motion.key == "jump":
+            # Compression and landing reverse the vertical direction at F03/F14.
+            pops = pops[~np.isin(pops + 2, (3, 14))]
         if pops.size:
             raise GenerationError(f"第{pops[0]+2}帧突然偏离又立即跳回。保持同侧手臂和头脸连续，不插入反向姿势。")
-    if motion.is_transition or motion.key == "jump":
+    if motion.is_transition:
+        # A smooth head track alone can hide a cut from straight legs to a
+        # squat. Measure the body below the moving chin independently.
+        height = max(f.getbbox()[3] - f.getbbox()[1] for f in (frames[0], frames[-1]))
+        body = [f.crop((0, f.getbbox()[1] + round(.4*height), f.width, f.height))
+                for f in frames]
+        travel, _ = motion_distances(body)
+        peak = int(travel.argmax())
+        if travel[peak] > max(.13, 2.8 * travel.mean()):
+            raise GenerationError(f"第{peak+1}到{peak+2}帧躯干或四肢突变。补足半蹲、撑地与收臂的中间姿势。")
+        return
+    if motion.key == "jump":
         return
     # Compare a stroke with its own average, including early freezes. Ignore
     # small expressions and the deliberate two-frame hold at the apex.
@@ -338,6 +354,11 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
             measurement += posture_measurements(frames)
         except GenerationError as error:
             return [str(error)]
+    if len(frames) == GESTURE_COUNT and "跳跃" in criteria:
+        from .motion_frames import landmarks
+        floors = [round(landmarks(f)[1]) for f in frames]
+        measurement += (" 实测逐帧鞋底纵坐标为" + "、".join(map(str, floors))
+                        + "。用这些实测值判断落地，不根据头顶或手指位置推测地面。")
     if len(frames) == GESTURE_COUNT and "推眼镜" in criteria and "坐姿" not in criteria:
         measurement += bridge_motion(frames)
     if len(frames) == GESTURE_COUNT:
