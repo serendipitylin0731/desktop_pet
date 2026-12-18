@@ -175,6 +175,9 @@ def motion_pose(key, tile):
         expression = "pout" if tile >= 2 else "neutral"
     else:
         raise ValueError(f"Missing motion guide for {key}")
+    if key in ("heart", "surprised"):
+        waist = {**base, "hl": (95, 145), "hr": (161, 145)}
+        return pose_at([(0, base), (2, waist), (7, changed)], min(tile, 7)), expression
     return pose_at([(0, base), (3, changed)], tile), expression
 
 

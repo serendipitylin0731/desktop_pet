@@ -103,7 +103,7 @@ def align_lap(image, base, top, h):
 
 def constrain_pose(image, base, key, right_hand, *, tile=None):
     _, top, _, bottom = base.getbbox()
-    seated_hands = key in (*SEATED_REACHES, "sit_wave")
+    seated_hands = key in (*SEATED_REACHES, "sit_wave", "sit_clap")
     if seated_hands:
         # Use the opaque silhouette used in review, not antialiasing specks.
         top, bottom, *_ = landmarks(base)
@@ -137,7 +137,17 @@ def constrain_pose(image, base, key, right_hand, *, tile=None):
             palm = 0
         weight *= np.maximum(torso, palm) * np.clip((.425 - abs(x)) / .025, 0, 1)
     elif key in ("heart", "sit_clap"):
-        weight *= np.clip((y - (.43 if seated else .36)) / .035, 0, 1)
+        weight *= np.clip((y - (.43 if seated else .39)) / .025, 0, 1)
+        if seated:
+            weight *= np.clip((.755 - y) / .022, 0, 1)
+    elif key in ("stretch", "cheer", "surprised"):
+        # Hands pass the ears. Keep the middle of the face and the waist
+        # registered to idle even when a drawing changes the head scale.
+        face = np.clip((.165 - abs(x)) / .035, 0, 1) * np.clip((.39-y)/.03, 0, 1)
+        if key == "surprised":
+            face *= np.clip((.32-y)/.03, 0, 1)
+        weight *= 1 - face
+        weight *= 1 - np.clip((.115-abs(x))/.03, 0, 1) * np.clip((y-.49)/.06, 0, 1)
     elif key in ("wave", "sit_wave"):
         side = -x if right_hand else x
         # Cover the palm as it crosses the chest, without replacing the
@@ -152,9 +162,11 @@ def constrain_pose(image, base, key, right_hand, *, tile=None):
             fingers = np.clip((.052 + .58 * (y-.25) - abs(x)) / .025, 0, 1)
             weight *= np.maximum(np.clip((y-.34)/.035, 0, 1), fingers * np.clip((y-.228)/.014, 0, 1))
         else:
-            weight *= np.clip((y - .18) / .035, 0, 1)
+            weight *= np.clip((y - .285) / .022, 0, 1)
         side = -x if right_hand else x
-        weight *= np.clip((side + .13) / .05, 0, 1)
+        # At waist level keep the resting arm even when both hands moved.
+        limit = -.13 + .13 * np.clip((y-.42)/.13, 0, 1)
+        weight *= np.clip((side - limit) / .025, 0, 1)
     elif key in ("nod", "sit_nod", "sit_doze"):
         # Fade inside the collar, keeping shoulders and the hands underneath.
         limit = .56 if seated else .47
@@ -428,7 +440,11 @@ def right_arm_moved(base, pose):
     diff = cv2.absdiff(np.asarray(base.convert("RGBa")), np.asarray(pose.convert("RGBa")))
     band = diff[top + round(h*.52):top + round(h*.77)]
     gap = round(h*.09)
-    return band[:, :max(0, cx-gap)].sum() > band[:, cx+gap:].sum()
+    left = band[:, :max(0, cx-gap)].sum()
+    right = band[:, cx+gap:].sum()
+    if max(left, right) <= 1.3 * min(left, right):
+        return None  # Both sleeves moved. Keep the original print orientation.
+    return bool(left > right)
 
 
 def align_reaching_hand(poses, key):
@@ -437,9 +453,11 @@ def align_reaching_hand(poses, key):
     top, floor, cx, *_ = landmarks(start)
     drawings = poses.copy()
     sides = [right_arm_moved(start, pose) for pose in drawings[1:]]
-    right_hand = sum(sides) > len(sides) / 2
+    right_hand = sides.count(True) > sides.count(False)
     for i, side in enumerate(sides, 1):
         image = poses[i]
+        if side is None:
+            side = right_hand
         if key == "glasses" and i >= 5 and side != right_hand:
             # Reuse a correctly handed contact instead of flipping the
             # glasses and clothing when the artist changed sides at the peak.
@@ -454,7 +472,11 @@ def align_reaching_hand(poses, key):
             y, x = np.ogrid[:start.height, :start.width]
             depth = (y-top)/(floor-top)
             outward = (x-cx) * (-1 if right_hand else 1)/(floor-top)
-            near = np.clip((outward+.07)/.04, 0, 1)
+            # At chest height a full half-image reflection also reverses
+            # printed lettering and asymmetric badges for a single frame.
+            # Allow the fingertip to cross the centre only near the face.
+            limit = -.07 + .144 * np.clip((depth-.38)/.11, 0, 1)
+            near = np.clip((outward-limit)/.025, 0, 1)
             hand = np.clip((depth-.232)/.018, 0, 1)
             mask = Image.fromarray(np.uint8(255*near*hand))
             image = Image.composite(arm, start, mask)
@@ -636,21 +658,29 @@ def gesture_frames(motion, poses, right_hand=False):
         # Keep a single direction all the way to the chosen expression.
         # Alternate drawings often blink independently of each other.
         steps = [(0, 0), (motion.keyframes[-1], 1)]
-    elif key in ("wave", "sit_wave", "sit_clap"):
-        # Repeat the drawn wrist sweep or palm contact, then retrace the lift.
+    elif key == "sit_clap":
+        # A generated separation may already be back on the knees. Reuse
+        # the chest-height approach between contacts, then lower only once.
+        for index in (0, 1, 2, 3, 4, 5, 6, 4, 3, 5, 6, 4, 3, 2, 1, 0):
+            yield poses[index]
+        return
+    elif key in ("wave", "sit_wave"):
+        # Repeat the drawn wrist sweep, then retrace the lift.
         # Blending distant hands across the silhouette leaves a second arm.
         for index in (*motion.keyframes, 5, 6, 7, 3, 2, 1, 0):
             yield poses[index]
         return
-    elif key == "glasses":
+    elif key in ("glasses", "heart", "surprised"):
         steps = steps[:8]
     elif key == "kiss":
-        steps.append((motion.count - 1, 0))
+        # A palm moves from the lips to outside the silhouette. Optical
+        # flow through occlusion can leave fragments of two wrists.
+        for index in (0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 0):
+            yield poses[index]
+        return
     if steps[-1][0] < halfway - 1:
         steps.append((halfway - 1, len(poses) - 1))
-    # A hand crossing the silhouette on the way back from a kiss can
-    # uncover the background. Keep a single opaque outline there.
-    frames = list(interpolate_poses(poses, steps, preserve_outline=key == "kiss"))
+    frames = list(interpolate_poses(poses, steps))
     # Mirror the actual drawings and inbetweens for the return trip.
     if key in ("jump", "stretch", "cheer"):
         # Tiles 8 and 9 show the same apex from the original drawings.
@@ -681,7 +711,7 @@ def gesture_frames(motion, poses, right_hand=False):
         yield frame
 
 
-def interpolate_poses(poses, steps, *, preserve_outline=False):
+def interpolate_poses(poses, steps):
     start = poses[0]
     grid = np.stack(np.meshgrid(np.arange(start.width, dtype=np.float32),
                                 np.arange(start.height, dtype=np.float32)), axis=2)
@@ -698,5 +728,5 @@ def interpolate_poses(poses, steps, *, preserve_outline=False):
             t = (index - first) / (last - first)
             if last - first >= 7:
                 t = t*t*(3 - 2*t)
-            yield tween(poses[a], poses[b], forward, backward, grid, t, changing_appearance=not preserve_outline)
+            yield tween(poses[a], poses[b], forward, backward, grid, t, changing_appearance=True)
     yield poses[steps[-1][1]]

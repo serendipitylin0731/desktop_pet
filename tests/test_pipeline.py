@@ -113,6 +113,32 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
                 self.assertEqual(request.get_header("Authorization"), "Bearer review-key")
 
+    def test_motion_review_effort_and_abrupt_pose_changes(self):
+        from portrait_pet.review import check_cadence
+        from portrait_pet.prompts import motion_prompt
+        provider = Provider("image", "seedream", "deepseek-flash", "review")
+        reply = {"choices": [{"message": {"content": '{"passed":true,"issues":[]}'}}]}
+        base = Image.new("RGBA", (128, 128), "#825f40")
+        peak = base.copy()
+        ImageDraw.Draw(peak).rectangle((20, 40, 72, 98), fill="white")
+        with patch("portrait_pet.review.urllib.request.urlopen",
+                   return_value=BytesIO(json.dumps(reply).encode())) as api:
+            inspect_art(provider, "test", [], [base]*16)
+            payload = json.loads(api.call_args.args[0].data)
+            self.assertEqual(payload["thinking"]["type"], "enabled")
+            self.assertEqual(payload["reasoning_effort"], "high")
+            self.assertNotIn("temperature", payload)
+        for key in ("heart", "surprised"):
+            motion = MOTION_BY_KEY[key]
+            self.assertEqual(len(motion.keyframes), 9)
+            self.assertNotIn("四格只画", motion_prompt(motion, ""))
+            with self.assertRaisesRegex(GenerationError, "跳回"):
+                check_cadence(motion, [base]*4 + [peak] + [base]*11)
+            with self.assertRaisesRegex(GenerationError, "变化过大"):
+                check_cadence(motion, [base] + [peak]*14 + [base])
+            reach = [Image.blend(base, peak, i/7) for i in range(8)]
+            check_cadence(motion, reach + reach[::-1])
+
     def test_portrait_edit_uses_only_preview_and_retries_unmet_requests(self):
         note = "前面不用刘海，头发向两边披下来"
         base = "b" * 32
@@ -554,6 +580,12 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(clap), 16)
         for i in (5, 6, 7):
             self.assertIs(clap[i], clap[i+4])
+        self.assertIs(clap[7], poses[4])
+        self.assertIs(clap[8], poses[3])
+        with patch("portrait_pet.motion_frames.tween", side_effect=AssertionError):
+            kiss = list(gesture_frames(MOTION_BY_KEY["kiss"], poses))
+        self.assertEqual(len(kiss), 16)
+        self.assertIs(kiss[-1], poses[0])
         for pose in poses[5:]:
             ImageDraw.Draw(pose).rectangle((105, 155, 140, 165), fill="red")
         for pose in steady_wave(poses, True, False)[5:]:

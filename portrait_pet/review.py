@@ -49,7 +49,7 @@ def contact_sheets(frames):
 
 def motion_criteria(motion):
     if motion.key == "glasses":
-        # The four source tiles and the full animation have different frame
+        # The source tiles and the full animation have different frame
         # numbers. Judge contact on the hold, not during the reach.
         return (f"站姿推眼镜。全程{motion.count}帧，每帧{motion.frame_ms}毫秒。"
                 "F01至F06一只手从身侧经胸前抬向下巴。允许手指提前靠近镜框。"
@@ -131,6 +131,38 @@ def posture_measurements(frames, *, descending=None):
               f"地面接触点最大纵向变化{max(abs(np.diff(floor))):.1f}像素。")
 
 
+def motion_distances(frames):
+    # Compare premultiplied colours so invisible background RGB cannot count
+    # as motion. Normalize by the character, not the transparent canvas.
+    samples = np.stack([np.asarray(f.convert("RGBa").resize((112, 112), Image.Resampling.BOX),
+                                  dtype=np.float32) for f in frames])
+    area = max(1, np.count_nonzero(samples[0, :, :, 3] > 128))
+
+    def distance(delta):
+        return np.abs(delta).sum(axis=(1, 2, 3)) / (4 * 255 * area)
+
+    return distance(np.diff(samples, axis=0)), distance(samples[2:] - samples[:-2])
+
+
+def check_cadence(motion, frames):
+    """Find single-frame pops and skipped intermediate poses in playback order."""
+    steps, skip = motion_distances(frames)
+    adjacent = np.minimum(steps[:-1], steps[1:])
+    # Wrist reversals and claps have legitimate turning points.
+    repeated = motion.key in ("wave", "sit_wave", "sit_clap", "sit_rock")
+    if not repeated:
+        pops = np.flatnonzero((adjacent > .035) & (skip < .32 * adjacent))
+        if pops.size:
+            raise GenerationError(f"第{pops[0]+2}帧突然偏离又立即跳回。保持同侧手臂和头脸连续，不插入反向姿势。")
+    if motion.is_transition or motion.key == "jump":
+        return
+    # Compare a stroke with its own average, including early freezes. Ignore
+    # small expressions and the deliberate two-frame hold at the apex.
+    peak = int(steps.argmax())
+    if steps[peak] > max(.048, 2.95 * steps.sum() / (len(steps)-1)):
+        raise GenerationError(f"第{peak+1}到{peak+2}帧变化过大。把这段位移分散到相邻几格，补画中间手势，不要提前定格。")
+
+
 def validate_motion(motion, frames):
     """Reject broken silhouettes locally, before paying for a visual review."""
     if len(frames) != motion.count:
@@ -210,6 +242,7 @@ def validate_motion(motion, frames):
             previous = current
     if rocking and (min(leans) > -.012*height or max(leans) < .012*height):
         raise GenerationError("抱膝摇晃缺少左右侧倾，请从坐姿分别向两侧小幅摇动再复位。")
+    check_cadence(motion, frames)
 
 
 def face_detail(frames, *, shoulders=False, seated_hands=False, kiss=False):
@@ -307,6 +340,12 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
             return [str(error)]
     if len(frames) == GESTURE_COUNT and "推眼镜" in criteria and "坐姿" not in criteria:
         measurement += bridge_motion(frames)
+    if len(frames) == GESTURE_COUNT:
+        steps, _ = motion_distances(frames)
+        peak = int(steps.argmax()) + 1
+        measurement += (f" 相邻画面变化最大的区间为F{peak:02}到F{peak+1:02}。"
+                        "将这两帧与前后各一帧比较，确认手腕、肘和衣领轨迹连续。"
+                        "变化量仅用于定位，正常发力与动作顶点的短暂停留允许速度变化。")
     if requirements:
         criteria += "\n逐项验收清单：\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(requirements, 1))
     content = [{"type": "text", "text": "审查要求：" + criteria + "。先看参考图，再逐格检查最终成品。" + measurement}]
@@ -349,6 +388,8 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
                    "服装与身份特征、全身裁切、严重肢体异常，连续帧中人物或双脚是否出现突跳。"
                    "只拒绝可以明确定位、影响播放的实质错误。侧坐时比对髋、两个膝盖和鞋尖的相对位置，脸可朝正前；"
                    "站坐转换只检查坐稳端的侧向。参考图与各格的裁图缩放可以不同，对比画内比例。"
+                   "按F编号逐帧比较手腕相对肩、眼睛相对发际线、衣服图案相对腰和脚底的位置。"
+                   "特别检查第一步、每行交界和收尾。拒绝孤立一帧后立即跳回、手突然跨过半个身体、原地头脸闪变。"
                    "先辨认动作起、变化、复位三个阶段；允许复位时回到待机的手型。"
                    "待机是亚像素呼吸、仅两个短眨眼。不要仅因联系表缩小后看不清微动、担心可能裁切、"
                    "偏离某一个建议帧号或配饰细节过小就拒绝。没有看见实际错误时通过。"
@@ -359,6 +400,9 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
                "response_format": {"type": "json_object"}, "temperature": 0,
                "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": content}]}
     deepseek = provider.review_model == "deepseek-flash"
+    if deepseek and len(frames) > 1:
+        payload.pop("temperature")
+        payload.update(thinking={"type": "enabled"}, reasoning_effort="high")
     key = provider.review_key if deepseek else provider.key
     endpoint = "https://api.deepseek.com/chat/completions" if deepseek else REVIEW_ENDPOINT
     if not key:
@@ -366,7 +410,7 @@ def inspect_art(provider, criteria, references, frames, requirements=()):
     req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=90) as res:
+        with urllib.request.urlopen(req, timeout=180) as res:
             reply = json.loads(res.read(1024 * 1024))
         result = json.loads(reply["choices"][0]["message"]["content"])
         issues = result["issues"]

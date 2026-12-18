@@ -84,7 +84,7 @@ class Motion:
             return (0, 1, 3, 5, 6, 8, 10, 12, 14)
         if self.key == "sit_rock":
             return (0, 4, 8, 11)
-        if self.key in ("glasses", "sit_clap"):
+        if self.key in ("glasses", "sit_clap", "heart", "surprised"):
             return tuple(range(9))
         return (0, 2, 4, 6)
 
