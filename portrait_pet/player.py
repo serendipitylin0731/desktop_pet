@@ -13,12 +13,16 @@ from .widgets import Artboard, button, horizontal, label
 
 class FrameDecoder(Worker):
     """Decode in playback order. QPixmap creation stays on the GUI thread."""
-    decoded = Signal(int, QImage)
+    # Carry the job itself through the queue. Qt can reuse the native address
+    # of a cancelled sender before its last events reach the GUI thread.
+    decoded = Signal(object, int, QImage)
+    decoding_finished = Signal(object)
 
     def __init__(self, paths, *, icon_size=None, target_size=None, order=None):
         super().__init__(self.decode)
         self.paths = paths
         self.icon_size = icon_size
+        self.icons = None
         self.target_size = target_size
         self.order = order if order is not None else range(len(paths))
 
@@ -29,6 +33,7 @@ class FrameDecoder(Worker):
         finally:
             # One-shot worker. Release the bound callback even on cancellation.
             self.job = None
+            self.decoding_finished.emit(self)
 
     def decode(self, progress, cancelled):
         icons = [None] * len(self.paths) if self.icon_size else []
@@ -38,11 +43,12 @@ class FrameDecoder(Worker):
             image = QImage(str(self.paths[index]))
             if self.target_size and not image.isNull():
                 image = image.scaled(self.target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.decoded.emit(index, image)
+            self.decoded.emit(self, index, image)
             if self.icon_size:
                 icons[index] = (image.scaled(self.icon_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                                 if not image.isNull() else image)
-        return icons
+        if self.icon_size and not cancelled.is_set():
+            self.icons = icons
 
 
 class FramePlayer(QWidget):
@@ -198,18 +204,22 @@ class FramePlayer(QWidget):
         job = FrameDecoder(self.decode_paths, icon_size=self.timeline.iconSize(), order=order)
         self.thumbnail_job = job
         job.decoded.connect(self.cache_frame, Qt.QueuedConnection)
-        job.succeeded.connect(self.show_thumbnails, Qt.QueuedConnection)
-        job.finished.connect(self.decoder_finished, Qt.QueuedConnection)
+        job.decoding_finished.connect(self.decoder_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job.run)
 
-    @Slot()
-    def decoder_finished(self):
-        if self.sender() is self.thumbnail_job:
-            self.thumbnail_job = None
+    @Slot(object)
+    def decoder_finished(self, job):
+        if job is not self.thumbnail_job:
+            return
+        self.thumbnail_job = None
+        if job.icons is not None:
+            self.thumbnails_ready = True
+            for index, image in enumerate(job.icons[:len(self.frames)]):
+                self.timeline.item(index).setIcon(QIcon(QPixmap.fromImage(image)))
 
-    @Slot(int, QImage)
-    def cache_frame(self, index, image):
-        if self.thumbnail_job is not None and self.sender() is self.thumbnail_job and index not in self.pixmaps:
+    @Slot(object, int, QImage)
+    def cache_frame(self, job, index, image):
+        if job is self.thumbnail_job and index not in self.pixmaps:
             self.pixmaps[index] = QPixmap.fromImage(image)
             row = self.timeline.currentRow()
             if row == index or (self.reverse_indices and self.reverse_indices[row] == index):
@@ -232,14 +242,6 @@ class FramePlayer(QWidget):
         self.pixmaps.clear()
         self.thumbnails_ready = False
         super().hideEvent(event)
-
-    @Slot(object)
-    def show_thumbnails(self, images):
-        if self.thumbnail_job is None or self.sender() is not self.thumbnail_job:
-            return
-        self.thumbnails_ready = True
-        for index, image in enumerate(images[:len(self.frames)]):
-            self.timeline.item(index).setIcon(QIcon(QPixmap.fromImage(image)))
 
     def display(self, board, index):
         if index not in self.pixmaps and not (self.timer.isActive() and self.thumbnail_job):

@@ -203,18 +203,17 @@ class DesktopPet(QWidget):
         job = FrameDecoder(missing, target_size=QSize(side, side))
         self.frame_job = job
         job.decoded.connect(self.cache_frame, Qt.QueuedConnection)
-        job.finished.connect(self.decoder_finished, Qt.QueuedConnection)
+        job.decoding_finished.connect(self.decoder_finished, Qt.QueuedConnection)
         QThreadPool.globalInstance().start(job.run)
 
-    @Slot()
-    def decoder_finished(self):
-        if self.sender() is self.frame_job:
+    @Slot(object)
+    def decoder_finished(self, job):
+        if job is self.frame_job:
             self.frame_job = None
 
-    @Slot(int, QImage)
-    def cache_frame(self, index, image):
-        job = self.frame_job
-        if job is None or self.sender() is not job:
+    @Slot(object, int, QImage)
+    def cache_frame(self, job, index, image):
+        if job is not self.frame_job:
             return
         frame = job.paths[index]
         sprite = QPixmap.fromImage(image)

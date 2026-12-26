@@ -239,6 +239,45 @@ class StudioTest(unittest.TestCase):
         thumb = player.timeline.item(0).icon().pixmap(32, 32).toImage()
         self.assertEqual(thumb.pixelColor(16, 16), QColor("blue"))
 
+    def test_queued_decode_results_cannot_finish_the_replacement_clip(self):
+        self.add_pet()
+        self.ui.set_stage(1)
+        player = self.ui.motion_page.player
+        pet = self.pet
+        pool = QThreadPool.globalInstance()
+
+        def clips(color, count):
+            image = QImage(32, 32, QImage.Format_RGB32)
+            image.fill(QColor(color))
+            paths = [self.base / f"{color}-{i}.png" for i in range(count)]
+            for path in paths:
+                self.assertTrue(image.save(str(path)))
+            return paths
+
+        old = clips("red", 3)
+        new = clips("blue", 8)
+        # Leave the first clip's completed signals queued until the second
+        # decoder is installed. The OS allocator can recycle the sender address.
+        player.set_frames(old)
+        pet.playing_frames = old
+        pet.prefetch_frames()
+        self.assertTrue(pool.waitForDone(5000))
+        player.set_frames(new)
+        pet.playing_frames = new
+        pet.prefetch_frames()
+        self.assertTrue(pool.waitForDone(5000))
+        with patch.object(pet, "sender", return_value=pet.frame_job), \
+                patch.object(player, "sender", return_value=player.thumbnail_job):
+            self.app.processEvents()
+        self.assertIsNone(pet.frame_job)
+        self.assertIsNone(player.thumbnail_job)
+        self.assertEqual(set(pet.pixmaps), set(new))
+        self.assertEqual(set(player.pixmaps), set(range(len(new))))
+        for index, path in enumerate(new):
+            thumb = player.timeline.item(index).icon().pixmap(32, 32)
+            for image in (thumb, player.pixmaps[index], pet.pixmaps[path]):
+                self.assertEqual(image.toImage().pixelColor(16, 16), QColor("blue"))
+
     def test_console_read_failure_returns_to_shelf_and_allows_retry(self):
         ui = self.ui
         pet = self.library.create("云朵")
