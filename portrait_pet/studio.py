@@ -3,16 +3,16 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, QStandardPaths, Qt, QThread, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFrame, QLineEdit, QMainWindow, QScrollArea,
+                               QFileDialog, QFrame, QLineEdit, QMainWindow, QPlainTextEdit, QScrollArea,
                                QSizeGrip, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import APP_NAME
 from .catalog import ASSETS, MOTION_BY_KEY, generation_order
 from .chrome import TitleBar
-from .console import ConsoleLoadingPage, load_console_portrait
+from .console import ConsoleLoadingPage, load_console_portrait, outfit_cover
 from .credentials import encrypted_key, load_key
 from .home import HomePage
 from .imaging import load_photo, save_png
@@ -22,8 +22,9 @@ from . import startup
 from .seedream import DEFAULT_MODELS, DEFAULT_REVIEW_MODEL, Provider, environment_config
 from .store import ORIGINAL_OUTFIT, read_json, write_json
 from .theme import apply_theme
+from .symbols import decorate
 from .wardrobe import WardrobePage
-from .widgets import Artboard, button, combo, horizontal, label
+from .widgets import Artboard, ElidedLabel, button, combo, horizontal, label
 from .worker import Worker
 from .workflow import (Stopped, audit_sitting_anchor, make_motion, make_portrait, make_transform,
                        transform_sync_plan)
@@ -100,17 +101,32 @@ class Studio(QMainWindow):
         footer_layout.setContentsMargins(20, 5, 8, 5)
         self.status_text = label("", "footer", wrap=True)
         self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.status_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.status_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         feedback = label("问题反馈：serendipity_lin@sjtu.edu.cn", "footer")
         feedback.setTextInteractionFlags(Qt.TextSelectableByMouse)
         footer_layout.addWidget(feedback)
         footer_layout.addStretch()
         self.notice = QWidget()
-        self.deploy_stop = button("停止生成", self.cancel_job, "quiet")
+        self.notice.setObjectName("notice")
+        self.notice.setAttribute(Qt.WA_StyledBackground)
+        self.deploy_stop = button("停止生成", self.cancel_job, "primary")
         self.deploy_stop.hide()
-        notice_layout = horizontal(self.status_text)
+        dismiss = button("关闭", self.notice.hide, "quiet")
+        dismiss.setAccessibleName("关闭错误提示")
+        self.details_button = button("展开详情", style="quiet")
+        self.details_button.setCheckable(True)
+        self.details_button.toggled.connect(self.toggle_error_details)
+        self.error_details = QPlainTextEdit()
+        self.error_details.setAccessibleName("错误详情")
+        self.error_details.setReadOnly(True)
+        self.error_details.setFixedHeight(108)
+        self.error_details.hide()
+        notice_layout = QVBoxLayout(self.notice)
         notice_layout.setContentsMargins(20, 3, 16, 3)
-        self.notice.setLayout(notice_layout)
+        row = horizontal(self.status_text, self.details_button, dismiss)
+        row.setStretch(0, 1)
+        notice_layout.addLayout(row)
+        notice_layout.addWidget(self.error_details)
         layout.insertWidget(1, self.notice)
         self.notice.hide()
         self.grip = QSizeGrip(self)
@@ -125,35 +141,46 @@ class Studio(QMainWindow):
         console.setLayout(shell)
         rail = QWidget()
         rail.setObjectName("rail")
-        rail.setFixedWidth(213)
+        rail.setFixedWidth(164)
         navigation = QVBoxLayout(rail)
-        navigation.setContentsMargins(14, 20, 14, 16)
-        navigation.setSpacing(10)
-        self.back = button("‹  所有桌宠", self.show_home, "nav")
+        navigation.setContentsMargins(12, 12, 12, 14)
+        navigation.setSpacing(7)
+        self.back = decorate(button("所有桌宠", self.show_home, "nav"), "back")
         navigation.addWidget(self.back)
         divider = QFrame()
         divider.setObjectName("divider")
         divider.setFixedHeight(1)
         navigation.addWidget(divider)
-        self.pet_name = label("", "consoleName", wrap=True)
-        navigation.addLayout(horizontal(self.pet_name, None, button("改名", lambda: self.rename_pet(self.project), "quiet")))
+        navigation.addSpacing(5)
+        self.pet_icon = label("", "railPet")
+        self.pet_icon.setFixedHeight(100)
+        self.pet_icon.setAlignment(Qt.AlignCenter)
+        navigation.addWidget(self.pet_icon)
+        self.pet_name = ElidedLabel("consoleName")
+        rename = decorate(button("", lambda: self.rename_pet(self.project), "tool"), "edit", 16)
+        rename.setAccessibleName("桌宠改名")
+        rename.setToolTip("桌宠改名")
+        navigation.addLayout(horizontal(self.pet_name, rename, spacing=3))
+        self.on_desktop = ElidedLabel("small")
+        navigation.addWidget(self.on_desktop)
+        navigation.addSpacing(9)
         self.nav = QButtonGroup(self)
         for index, title in enumerate(STAGES):
-            item = button(title, style="nav")
+            item = decorate(button(title, style="nav"), ("wardrobe", "motion", "desktop")[index], 20)
             item.setCheckable(True)
             self.nav.addButton(item, index)
             navigation.addWidget(item)
         self.nav.idClicked.connect(self.set_stage)
         navigation.addStretch(1)
         self.provider_status = label("", "small", wrap=True)
-        self.config_button = button("生图设置", self.provider_dialog)
+        self.config_button = decorate(button("生图设置", self.provider_dialog), "settings", 16)
         navigation.addWidget(self.provider_status)
         navigation.addWidget(self.config_button)
         shell.addWidget(rail)
         main = QWidget()
         content = QVBoxLayout(main)
-        content.setContentsMargins(24, 19, 22, 12)
-        content.setSpacing(9)
+        content.setContentsMargins(17, 10, 17, 8)
+        content.setSpacing(12)
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         for attr, page_type in (("wardrobe_page", WardrobePage), ("motion_page", MotionPage),
@@ -164,9 +191,14 @@ class Studio(QMainWindow):
             scroll = QScrollArea()
             scroll.setFrameShape(QFrame.NoFrame)
             scroll.setWidgetResizable(True)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded if page_type is MotionPage else Qt.ScrollBarAlwaysOff)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             scroll.setWidget(stage)
             self.stack.addWidget(scroll)
+        self.stage_name = label(STAGES[0], "title")
+        wardrobe = self.wardrobe_page
+        header = horizontal(self.stage_name, wardrobe.tabs, None, wardrobe.outfit_bar, self.deploy_stop, spacing=14)
+        header.setStretch(2, 1)
+        content.addLayout(header)
         content.addWidget(self.stack, 1)
         shell.addWidget(main, 1)
         self.portrait_page = self.wardrobe_page.portrait
@@ -178,6 +210,22 @@ class Studio(QMainWindow):
         self.views.addWidget(console)
         self.console = console
         self.update_provider_label()
+
+    def refresh_identity(self):
+        p = self.project
+        active = self.pet.project is p
+        outfit = p.outfit(self.pet.outfit_id) if active else p.desktop_outfit()
+        sprite = self.pet.sprite if active else outfit_cover(p, outfit)
+        tag = "桌面" if active else "待部署"
+        self.on_desktop.setText(f"{tag} · {outfit.name}" if outfit.sprite else ("待选用立绘" if sprite else "待制作立绘"))
+        asset = p.portrait(sprite) if sprite else ASSETS / "logo.png"
+        if self.pet_icon.property("asset") != str(asset):
+            self.pet_icon.setProperty("asset", str(asset))
+            side = 96 if sprite else 52
+            ratio = self.devicePixelRatioF()
+            art = QPixmap(str(asset)).scaled(QSize(side, side) * ratio, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            art.setDevicePixelRatio(ratio)
+            self.pet_icon.setPixmap(art)
 
     def show_home(self):
         if self.busy:
@@ -225,16 +273,8 @@ class Studio(QMainWindow):
         except (ValueError, OSError) as error:
             self.status(str(error), True)
             return
-        name = self.project.outfit(outfit.id).name
-        wardrobe = self.wardrobe_page
-        for field, value in ((wardrobe.outfits, outfit.id), (wardrobe.source, outfit.sprite),
-                             (wardrobe.target, outfit.sprite)):
-            index = field.findData(value)
-            if index >= 0:
-                field.setItemText(index, name)
-        wardrobe.populate_outfit_rows()
-        wardrobe.refresh_directions()
-        wardrobe.refresh_controls()
+        self.wardrobe_page.rename_current()
+        self.refresh_identity()
         self.home.refresh()
 
     def enter_project(self, project):
@@ -278,6 +318,7 @@ class Studio(QMainWindow):
         project, portrait = result
         self.project = project
         self.pet_name.setText(project.name)
+        self.refresh_identity()
         if portrait is not None:
             self.pending_pages = {1}
             self.wardrobe_page.set_project(portrait)
@@ -303,6 +344,9 @@ class Studio(QMainWindow):
         elif index == 1:
             self.motion_page.refresh_versions()
         self.nav.button(index).setChecked(True)
+        self.stage_name.setText(STAGES[index])
+        self.wardrobe_page.tabs.setVisible(index == 0)
+        self.wardrobe_page.outfit_bar.setVisible(index != 2)
         self.stack.setCurrentIndex(index)
         self.deploy_stop.setVisible(index == 2 and self.busy)
         if index != 1:
@@ -316,6 +360,7 @@ class Studio(QMainWindow):
     def pet_changed(self):
         self.home.refresh()
         if self.console and self.views.currentWidget() is self.console:
+            self.refresh_identity()
             if self.stack.currentIndex() == 2:
                 if self.pet.project is None or self.pet.project is self.project:
                     self.desktop_page.sync_settings()
@@ -328,7 +373,17 @@ class Studio(QMainWindow):
             self.chrome.sync_state()
             self.grip.setVisible(not self.isMaximized())
 
+    def toggle_error_details(self, expanded):
+        self.details_button.setText("收起详情" if expanded else "展开详情")
+        self.error_details.setVisible(expanded)
+
     def status(self, message, error=False):
+        long_error = error and (len(message) > 64 or "\n" in message)
+        self.details_button.setChecked(False)
+        self.details_button.setVisible(long_error)
+        if long_error:
+            self.error_details.setPlainText(message)
+            message = message.splitlines()[0][:62].rstrip() + "…"
         self.notice.setVisible(bool(message) and error)
         self.status_text.setObjectName("message" if error else "footer")
         self.status_text.setText(message)
@@ -516,6 +571,9 @@ class Studio(QMainWindow):
             if self.wardrobe_page.selected_id() == outfit_id:
                 panel.refresh_versions(version)
                 panel.revise.setChecked(True)
+            if not p.outfit(outfit_id).sprite:
+                self.wardrobe_page.populate_outfit_rows()
+                self.refresh_identity()
             self.status("立绘已生成。可继续微调，满意后点击「选用此立绘」。")
 
         self.start_job(task, done, panel.submit)
@@ -524,7 +582,7 @@ class Studio(QMainWindow):
         self.wardrobe_page.populate_outfit_rows()
         if self.wardrobe_page.selected_id() == outfit_id:
             self.portrait_page.refresh_versions()
-            self.wardrobe_page.fill_pairs(self.project.outfit(outfit_id).sprite)
+            self.wardrobe_page.fill_pairs()
         if 1 not in self.pending_pages:
             self.motion_page.refresh_outfits()
         self.wardrobe_page.refresh_controls()
@@ -533,6 +591,8 @@ class Studio(QMainWindow):
             if current.sprite != self.pet.sprite:
                 self.pet.use_outfit(current)
                 self.pet.changed.emit()
+        self.refresh_identity()
+        self.home.refresh()
 
     def approve_portrait(self):
         version = self.portrait_page.versions.currentData()
@@ -707,7 +767,7 @@ class Studio(QMainWindow):
         if self.busy or source == target or not {source, target} <= ready:
             return
         if len(note) > 300:
-            self.status("变装提示词请控制在 300 字以内。", True)
+            self.status("换装提示词请控制在 300 字以内。", True)
             return
 
         def task(progress, cancelled):
@@ -715,7 +775,7 @@ class Studio(QMainWindow):
 
         def done(_):
             self.wardrobe_page.change_pair()
-            self.status("已生成双向变装帧，可并排预览。")
+            self.status("已生成双向换装帧，可并排预览。")
 
         self.start_job(task, done, self.wardrobe_page.submit_transform)
 
@@ -741,7 +801,7 @@ class Studio(QMainWindow):
     @Slot(str, str)
     def refresh_transform(self, source, target):
         wardrobe = self.wardrobe_page
-        if {source, target} == {wardrobe.source.currentData(), wardrobe.target.currentData()}:
+        if {source, target} == {wardrobe.source.currentData(), wardrobe.target_sprite()}:
             wardrobe.change_pair()
 
     def wear_outfit(self, outfit_id):
@@ -867,6 +927,8 @@ class Studio(QMainWindow):
 
     def save_pet_defaults(self):
         if self.pet.save_defaults():
+            self.desktop_page.save.setText("设置已保存")
+            self.desktop_page.saved_timer.start()
             self.status("已保存桌宠的位置、大小、透明度和窗口穿透设置。")
 
     def choose_icon(self):

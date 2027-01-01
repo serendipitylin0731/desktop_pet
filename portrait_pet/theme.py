@@ -36,3 +36,7 @@ def apply_theme(dark):
     if dark:
         sheet += "\n" + (folder / "dark.qss").read_text(encoding="utf-8")
     app.setStyleSheet(sheet.replace("@ASSETS@", ASSETS.as_posix()))
+    from .symbols import decorate
+    for control in app.allWidgets():
+        if name := control.property("symbol"):
+            decorate(control, name, control.iconSize().width())

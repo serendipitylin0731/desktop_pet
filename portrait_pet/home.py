@@ -5,7 +5,9 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from .catalog import ASSETS
-from .widgets import button, horizontal, label
+from .console import outfit_cover
+from .symbols import decorate
+from .widgets import ElidedLabel, button, horizontal, label
 
 
 class PetCard(QFrame):
@@ -29,9 +31,9 @@ class HomePage(QWidget):
         self.signature = None
         self.setObjectName("workflowPage")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(34, 25, 34, 24)
+        layout.setContentsMargins(28, 18, 28, 18)
         layout.setSpacing(18)
-        self.settings = button("生图设置", studio.provider_dialog)
+        self.settings = decorate(button("生图设置", studio.provider_dialog), "settings", 16)
         layout.addLayout(horizontal(label("我的桌宠", "homeTitle"), None, studio.startup_box(), self.settings))
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.NoFrame)
@@ -56,7 +58,10 @@ class HomePage(QWidget):
         pet = self.studio.pet
         projects = self.studio.library.projects()
         active = pet.project
-        values = [(p.id, p.name, p.approved, p.desktop_outfit()) for p in projects]
+        values = []
+        for project in projects:
+            outfit = project.desktop_outfit()
+            values.append((project.id, project.name, outfit, outfit_cover(project, outfit)))
         signature = (self.columns, values, active.id if active else None, pet.sprite, self.studio.busy)
         if signature == self.signature:
             return
@@ -69,8 +74,9 @@ class HomePage(QWidget):
         self.settings.setEnabled(not self.studio.busy)
         if active:
             self.content.addWidget(self.feature(active))
-        heading = "其他桌宠" if active else "桌宠列表"
-        self.content.addWidget(label(heading, "sectionTitle"))
+        rest = [p for p in projects if not active or p.id != active.id]
+        if active and rest:
+            self.content.addWidget(label("其他桌宠", "sectionTitle"))
         panel = QWidget()
         grid = QGridLayout(panel)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -78,11 +84,10 @@ class HomePage(QWidget):
         columns = self.columns or 3
         for index in range(columns):
             grid.setColumnStretch(index, 1)
-        rest = [p for p in projects if not active or p.id != active.id]
         for index, project in enumerate(rest):
             grid.addWidget(self.tile(project), index // columns, index % columns)
         index = len(rest)
-        grid.addWidget(self.add_tile(), index // columns, index % columns)
+        grid.addWidget(self.add_tile(), index // columns, index % columns, 1, 1 if projects else columns)
         self.content.addWidget(panel)
         self.content.addStretch()
 
@@ -100,8 +105,32 @@ class HomePage(QWidget):
             thumb.setPixmap(preview)
         return thumb
 
+    def name_row(self, project, active=False):
+        rename = decorate(button("", partial(self.studio.rename_pet, project), "tool"), "edit", 16)
+        rename.setAccessibleName(f"给{project.name}改名")
+        rename.setToolTip("桌宠改名")
+        name = ElidedLabel("activePetName" if active else "petCardName")
+        name.setText(project.name)
+        name.setMaximumWidth(name.fontMetrics().horizontalAdvance(project.name) + 16)
+        row = horizontal(name, rename, None, spacing=4)
+        row.setStretch(0, 1)
+        return row
+
+    def actions(self, project, active=False):
+        if active:
+            deploy = button("收起桌宠", self.studio.stop_pet)
+        else:
+            deploy = button("切换到桌面" if self.studio.pet.project else "部署到桌面",
+                            partial(self.studio.activate_project, project))
+        if not active and not project.desktop_outfit().sprite:
+            deploy.hide()
+        edit = button("打开控制台", partial(self.studio.enter_project, project), "primary")
+        for control in (deploy, edit):
+            control.setEnabled(not self.studio.busy)
+        return horizontal(None, deploy, edit)
+
     def feature(self, project):
-        frame = QFrame()
+        frame = PetCard(partial(self.studio.enter_project, project))
         frame.setObjectName("pinnedPet")
         row = horizontal(spacing=20)
         row.setContentsMargins(16, 14, 20, 14)
@@ -111,17 +140,13 @@ class HomePage(QWidget):
         words = QVBoxLayout()
         words.setContentsMargins(0, 0, 0, 0)
         words.setSpacing(7)
-        words.addLayout(horizontal(label("正在桌面", "ready"), None))
-        words.addLayout(horizontal(label(project.name, "activePetName", wrap=True),
-                                   button("改名", partial(self.studio.rename_pet, project), "quiet"), None))
-        words.addWidget(label(project.desktop_outfit().name, "muted"))
+        words.addLayout(horizontal(label("桌面运行中", "ready"), None))
+        words.addLayout(self.name_row(project, True))
+        outfit = ElidedLabel("muted")
+        outfit.setText(project.outfit(self.studio.pet.outfit_id).name)
+        words.addWidget(outfit)
         row.addLayout(words, 1)
-        actions = QVBoxLayout()
-        actions.addWidget(button("打开控制台", partial(self.studio.enter_project, project), "primary"))
-        actions.addWidget(button("收起桌宠", self.studio.stop_pet))
-        for i in range(actions.count()):
-            actions.itemAt(i).widget().setEnabled(not self.studio.busy)
-        row.addLayout(actions)
+        row.addLayout(self.actions(project, True))
         frame.setLayout(row)
         return frame
 
@@ -131,25 +156,27 @@ class HomePage(QWidget):
         layout.setContentsMargins(15, 13, 15, 13)
         layout.setSpacing(8)
         outfit = project.desktop_outfit()
-        path = project.portrait(outfit.sprite) if outfit.sprite else None
+        cover = outfit_cover(project, outfit)
+        path = project.portrait(cover) if cover else None
         layout.addWidget(self.artwork(path, 160))
-        title = label(project.name, "petCardName", wrap=True)
-        title.setMaximumHeight(52)
-        layout.addLayout(horizontal(title, None, button("改名", partial(self.studio.rename_pet, project), "quiet")))
-        if not path:
-            layout.addWidget(label("待制作立绘", "small"))
-        open_button = button("打开控制台", partial(self.studio.enter_project, project), "quiet")
-        launch = button("切换到桌面" if self.studio.pet.project else "部署到桌面",
-                        partial(self.studio.activate_project, project), "primary")
-        launch.setEnabled(bool(path) and not self.studio.busy)
-        open_button.setEnabled(not self.studio.busy)
-        layout.addLayout(horizontal(open_button, None, launch))
+        layout.addLayout(self.name_row(project))
+        detail = ElidedLabel("small")
+        detail.setText(outfit.name if outfit.sprite else ("待选用立绘" if cover else "待制作立绘"))
+        layout.addWidget(detail)
+        layout.addLayout(self.actions(project))
         return frame
 
     def add_tile(self):
-        add = QPushButton("＋\n添加桌宠")
+        add = QPushButton()
         add.setObjectName("addPet")
         add.setAccessibleName("添加桌宠")
+        body = QVBoxLayout(add)
+        body.setAlignment(Qt.AlignCenter)
+        body.setSpacing(8)
+        for text, style in (("＋", "plus"), ("添加桌宠", "sectionTitle"), ("取个名字，再导入半身照或全身照", "muted")):
+            line = label(text, style)
+            line.setAttribute(Qt.WA_TransparentForMouseEvents)
+            body.addWidget(line, alignment=Qt.AlignCenter)
         add.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         add.setToolTip("先为桌宠命名，再导入照片。")
         add.clicked.connect(self.studio.new_project)

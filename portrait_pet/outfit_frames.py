@@ -253,11 +253,11 @@ class OutfitReview:
     def check(self, frame):
         sweep, i = self.sweep, self.count
         if i >= TRANSFORM_COUNT or frame.size != sweep.before.size or frame.mode != "RGBA":
-            raise GenerationError("变装帧数量、尺寸或透明通道异常。")
+            raise GenerationError("换装帧数量、尺寸或透明通道异常。")
         if i in (0, TRANSFORM_COUNT-1):
             original = sweep.before if i == 0 else sweep.after
             if frame.tobytes() != original.tobytes():
-                raise GenerationError("变装首末帧与对应站姿不一致。")
+                raise GenerationError("换装首末帧与对应站姿不一致。")
         # Rebuild the expected premultiplied channels numerically from
         # the two registered source layers, independently of PIL compositing.
         weight = sweep.weights[i, self.rows, None].astype(np.int32)
@@ -267,13 +267,13 @@ class OutfitReview:
         expected = ((255-weight)*a + weight*b + 127) // 255
         actual = np.asarray(frame.convert("RGBa"))[sweep.coverage]
         if np.any(abs(actual-expected) > 2):
-            raise GenerationError(f"变装第{i+1}帧出现人物错位、衣着缺失或五官遮挡。")
+            raise GenerationError(f"换装第{i+1}帧出现人物错位、衣着缺失或五官遮挡。")
         if self.previous is not None:
             delta = np.abs(actual.astype(np.int16)-self.previous)
             self.changes.append([part.mean() for part in np.split(delta, self.cuts)])
         self.previous = actual
         alpha = np.asarray(frame.getchannel("A"))
-        check_figure((alpha > 96) & sweep.coverage, f"变装第{i+1}帧")
+        check_figure((alpha > 96) & sweep.coverage, f"换装第{i+1}帧")
         lights = (alpha > 5) & ~sweep.coverage
         level = sweep.bottom - sweep.height * i / (TRANSFORM_COUNT - 1)
         low, high = round(level - .09*sweep.height), round(level + .25*sweep.height)
@@ -282,16 +282,16 @@ class OutfitReview:
         if (np.any(lights & ~self.exterior) or lights.sum() > .014*sweep.height**2 + 80
                 or lights[:max(0, low)].any() or lights[high:].any()
                 or (not sweep.intensity and lights.any())):
-            raise GenerationError(f"变装第{i+1}帧出现多余图层或光效越界。")
+            raise GenerationError(f"换装第{i+1}帧出现多余图层或光效越界。")
         self.count += 1
 
     def result(self):
         if self.count != TRANSFORM_COUNT:
-            raise GenerationError("变装帧不完整，已保留原版本。")
+            raise GenerationError("换装帧不完整，已保留原版本。")
         for name, steps in zip(("头部", "衣着", "鞋子"), np.asarray(self.changes).T):
             # Ignore subpixel rounding when the two regions are nearly identical.
             peak = steps.argmax()
             if steps[peak] > max(1.0, .20*steps.sum()):
-                raise GenerationError(f"变装第{peak+1}至{peak+2}帧{name}变化过快，已保留原版本。")
+                raise GenerationError(f"换装第{peak+1}至{peak+2}帧{name}变化过快，已保留原版本。")
         return {"model": "local-pixel-check", "passed": True, "frames_checked": self.count,
                 "aligned_eyes": self.sweep.alignment.region is not None}

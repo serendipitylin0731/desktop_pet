@@ -148,10 +148,12 @@ class StudioTest(unittest.TestCase):
         for _ in range(2):
             ui.set_stage(0)
             ui.wardrobe_page.tabs.setCurrentIndex(1)
-            self.assertTrue(ui.wardrobe_page.player.zoom.isVisible())
+            self.assertTrue(ui.wardrobe_page.player.isVisible())
+            self.assertFalse(ui.wardrobe_page.player.controls.isVisible())
             ui.wardrobe_page.tabs.setCurrentIndex(0)
             ui.set_stage(1)
-            self.assertTrue(ui.motion_page.player.zoom.isVisible())
+            self.assertTrue(ui.motion_page.player.isVisible())
+            self.assertFalse(ui.motion_page.player.controls.isVisible())
             ui.set_stage(2)
             ui.show_home()
             ui.enter_project(p)
@@ -365,6 +367,10 @@ class StudioTest(unittest.TestCase):
             self.wait_job()
         self.assertEqual(len(p.portraits()), 1)
         self.assertIsNone(p.approved)
+        self.assertEqual(ui.on_desktop.full_text, "待选用立绘")
+        self.assertEqual(ui.wardrobe_page.outfit_buttons[ORIGINAL_OUTFIT].text(), "待选用")
+        self.assertFalse(ui.wardrobe_page.outfit_rows[ORIGINAL_OUTFIT].icon(0).isNull())
+        self.assertFalse(ui.wardrobe_page.wear.isEnabled())
         ui.portrait_page.approve.click()
         self.assertTrue(p.approved)
         self.assertEqual(ui.stack.currentIndex(), 1)
@@ -609,11 +615,12 @@ class StudioTest(unittest.TestCase):
         w.refresh(outfits[-1])
         w.portrait.approve.click()
         self.assertEqual(w.tabs.currentIndex(), 1)
-        self.assertEqual((w.source.currentData(), w.target.currentData()), (desktop, new))
+        self.assertEqual((w.source.currentData(), w.target_sprite()), (desktop, new))
+        self.assertEqual(w.source.findData(new), -1)
         self.assertIn("2 组待生成", w.tabs.tabText(1))
         self.assertFalse(self.ui.busy)
         for partner in (desktop, old):
-            self.assertEqual((w.source.currentData(), w.target.currentData()), (partner, new))
+            self.assertEqual((w.source.currentData(), w.target_sprite()), (partner, new))
             root = p.transform_dir(new, partner)
             version = uuid4().hex
             (root / version).mkdir(parents=True)
@@ -759,7 +766,7 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(ui.stack.currentIndex(), 0)
             self.assertTrue(panel.sync.isEnabled())
             self.assertEqual(ui.wardrobe_page.tabs.currentIndex(), 1)
-            self.assertEqual(ui.wardrobe_page.target.currentData(), first)
+            self.assertEqual(ui.wardrobe_page.target_sprite(), first)
             self.assertTrue(ui.wardrobe_page.submit_transform.isEnabled())
             ui.wardrobe_page.tabs.setCurrentIndex(0)
             panel.note.setPlainText("袖口再宽一点")
@@ -828,7 +835,7 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(reopened.selected, candidate)
             self.assertNotEqual(reopened.approved, candidate)
             ui.set_stage(1)
-            self.assertIn("候选需重新同步", motion.items["jump"].text(0))
+            self.assertIn("候选需重新同步", motion.motion_badge.text())
             self.assertTrue(motion.player.frames)
             ui.set_stage(0)
             panel.approve.click()
@@ -837,7 +844,7 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(panel.sync.text(), "重新同步动作（2）")
         ui.set_stage(1)
         self.assertIn("需重新同步", motion.motion_badge.text())
-        self.assertIn("需重新同步", motion.items["idle_stand"].text(0))
+        self.assertEqual(motion.play_buttons["idle_stand"].text(), "需重新同步")
         self.assertFalse(motion.player.frames)
         self.assertFalse(motion.candidate_hint.isVisible())
         ui.set_stage(0)
@@ -846,8 +853,8 @@ class StudioTest(unittest.TestCase):
             self.wait_job()
         self.assertEqual(panel.sync_status.text(), "1 个动作需重新同步")
         ui.set_stage(1)
-        self.assertNotIn("同步", motion.items["idle_stand"].text(0))
-        self.assertIn("需重新同步", motion.items["jump"].text(0))
+        self.assertNotIn("同步", motion.play_buttons["idle_stand"].text())
+        self.assertEqual(motion.play_buttons["jump"].text(), "需重新同步")
 
     def test_motion_group_selection_and_prerequisite_tooltips(self):
         p = self.add_pet()
@@ -957,8 +964,10 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(p.transform_paths(a, b), paths)
             write_json(folder / "generation.json", {"count": count})
             for source, target, outfit, expected in ((a, b, other, paths), (b, a, ORIGINAL_OUTFIT, paths[::-1])):
+                wardrobe.outfits.setCurrentIndex(wardrobe.outfits.findData(outfit))
+                self.assertEqual(wardrobe.target_sprite(), target)
+                self.assertEqual(wardrobe.source.findData(target), -1)
                 wardrobe.source.setCurrentIndex(wardrobe.source.findData(source))
-                wardrobe.target.setCurrentIndex(wardrobe.target.findData(target))
                 wardrobe.change_pair()
                 self.assertEqual(player.frames, expected)
                 self.assertEqual(player.timer.interval(), interval)
@@ -1032,7 +1041,7 @@ class StudioTest(unittest.TestCase):
         outfit = a.outfit(wardrobe.selected_id())
         self.assertTrue(outfit.sprite)
         self.assertEqual(wardrobe.tabs.currentIndex(), 1)
-        self.assertIn("先生成变装帧", wardrobe.pair_hint.text())
+        self.assertIn("先生成换装帧", wardrobe.pair_hint.text())
         self.assertFalse(wardrobe.next_motion.isVisible())
         wardrobe.transform_note.setPlainText("银白 轻柔")
         with patch("portrait_pet.workflow.generate") as generate, patch.object(ui, "check_provider") as provider:
@@ -1143,6 +1152,314 @@ class StudioTest(unittest.TestCase):
         self.ui.set_stage(2)
         return p
 
+    def ready_wardrobe(self, count):
+        project = self.library.create("小满")
+        png = render_fixture()
+        for index in range(count):
+            outfit = ORIGINAL_OUTFIT if not index else project.create_outfit(f"春装 {index}")
+            key = uuid4().hex
+            path = project.portrait(key)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(png)
+            project.add_portrait_candidate(outfit, key)
+            project.select_outfit_version(outfit, key)
+        project.set_desktop_outfit(project.outfits()[-1].id)
+        self.ui.enter_project(project)
+        self.wait_open()
+        return project
+
+    def test_workspace_has_one_outfit_selection_and_separate_desktop_controls(self):
+        ui = self.ui
+        p = self.ready_wardrobe(3)
+        first, middle, worn = p.outfits()
+        w, page = ui.wardrobe_page, ui.motion_page
+        self.assertIs(w.outfits, page.outfits)
+        self.assertEqual(w.selected_id(), worn.id)
+        self.assertEqual(ui.portrait_page.versions.currentData(), worn.sprite)
+        self.assertTrue(w.outfit_tree.isVisible())
+        self.assertTrue(self.pet.start(p))
+        w.portrait.note.setPlainText("只给第三套换上白鞋")
+        w.portrait.revise.setChecked(False)
+        tree = w.outfit_tree
+        target = tree.visualItemRect(w.outfit_rows[first.id]).center()
+        target.setX(55)
+        QTest.mouseMove(tree.viewport(), target)
+        self.assertEqual(w.selected_id(), worn.id)
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, target)
+        self.assertEqual(w.selected_id(), first.id)
+        self.assertEqual(w.portrait.note.toPlainText(), "")
+        self.assertTrue(w.wear.isEnabled())
+        QTest.keyClick(tree, Qt.Key_Down)
+        self.assertEqual(w.selected_id(), middle.id)
+        w.tabs.setCurrentIndex(1)
+        self.assertTrue(w.outfit_tree.isVisible())
+        self.assertEqual(w.source.count(), 2)
+        self.assertEqual(w.source.findData(middle.sprite), -1)
+        self.assertEqual(w.source.currentData(), worn.sprite)
+        self.assertFalse(w.player.reverse_preview.pixmap.isNull())
+        self.assertEqual(w.target_sprite(), middle.sprite)
+        w.transform_note.setPlainText("银白 轻柔")
+        before = p.meta.read_bytes()
+        ui.set_stage(1)
+        self.assertEqual(page.sprite, middle.sprite)
+        page.outfits.setCurrentIndex(page.outfits.findData(worn.id))
+        self.assertEqual(p.meta.read_bytes(), before)
+        self.assertEqual(self.pet.outfit_id, worn.id)
+        self.assertEqual(page.sprite, worn.sprite)
+        ui.set_stage(0)
+        self.assertIs(tree.currentItem(), w.outfit_rows[worn.id])
+        self.assertEqual(w.portrait.note.toPlainText(), "只给第三套换上白鞋")
+        self.assertFalse(w.portrait.revise.isChecked())
+        w.source.setCurrentIndex(w.source.findData(middle.sprite))
+        self.assertEqual(w.transform_note.toPlainText(), "银白 轻柔")
+        QTest.mouseClick(w.outfit_buttons[first.id], Qt.LeftButton)
+        self.assertNotIn(first, p.enabled_outfits())
+        self.assertEqual(w.selected_id(), worn.id)
+        self.assertEqual(self.pet.outfit_id, worn.id)
+
+    def test_search_limits_group_selection_but_keeps_necessary_idles_and_existing_choices(self):
+        self.ready_wardrobe(2)
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        page.items["idle_sit"].setCheckState(0, Qt.Checked)
+        page.items["sit_chin"].setCheckState(0, Qt.Checked)
+        search = page.collection.search
+        search.setText(" 点头 ")
+        self.assertFalse(page.items["nod"].isHidden())
+        self.assertFalse(page.items["sit_nod"].isHidden())
+        self.assertTrue(page.items["wave"].isHidden())
+        self.assertEqual(page.group_buttons["站立动作"].text(), "选中匹配")
+        page.group_buttons["站立动作"].click()
+        self.assertEqual(set(page.selected_keys()), {"idle_stand", "idle_sit", "nod", "sit_chin"})
+        self.assertIn("3 个隐藏项", page.batch_hint.text())
+        self.assertIn("8 组", page.batch_hint.text())
+        search.setText("不存在的动作")
+        self.assertTrue(page.collection.empty.isVisible())
+        QTest.keyClick(search, Qt.Key_Escape)
+        self.assertFalse(page.collection.empty.isVisible())
+        self.assertTrue(page.tree.isVisible())
+        self.assertTrue(page.batch.isEnabled())
+        page.clear_batch.click()
+        self.assertFalse(page.selected_keys())
+        self.assertFalse(page.batch.isVisible())
+        self.ui.set_stage(0)
+        w = self.ui.wardrobe_page
+        w.collection.search.setText("原始")
+        self.assertTrue(w.outfit_rows[w.selected_id()].isHidden())
+        self.assertFalse(w.outfit_rows[ORIGINAL_OUTFIT].isHidden())
+        self.assertIsNotNone(w.selected_id())
+        w.collection.search.clear()
+        self.assertFalse(w.outfit_rows[w.selected_id()].isHidden())
+
+    def test_find_shortcut_and_pose_search_stay_on_the_current_page(self):
+        self.ready_wardrobe(2)
+        ui, w, page = self.ui, self.ui.wardrobe_page, self.ui.motion_page
+        ui.activateWindow()
+        self.app.processEvents()
+        for index, editor in ((0, w), (1, page)):
+            ui.set_stage(index)
+            self.app.processEvents()
+            QTest.keyClick(ui, Qt.Key_F, Qt.ControlModifier)
+            self.assertIs(self.app.focusWidget(), editor.collection.search)
+        for query, key in (("坐姿比心", "sit_heart"), ("站姿 点头", "nod"), ("起立", "sit2stand")):
+            page.collection.search.setText(query)
+            self.assertEqual([k for k, item in page.items.items() if not item.isHidden()], [key])
+            self.assertEqual(page.key, "idle_stand")
+        QTest.keyClick(page.collection.search, Qt.Key_Return)
+        self.assertEqual(page.key, "sit2stand")
+        self.assertFalse(page.selected_keys())
+        QTest.keyClick(page.tree, Qt.Key_Escape)
+        self.assertTrue(all(not item.isHidden() for item in page.items.values()))
+        self.assertEqual(w.collection.search.text(), "")
+
+    def test_long_review_error_expands_in_place_and_can_be_dismissed(self):
+        self.ready_wardrobe(1)
+        ui = self.ui
+        ui.resize(1020, 690)
+        message = "本次动作审核未通过，已保留原版本。\n" + "逐帧检查意见。" * 120
+        ui.status(message, True)
+        self.app.processEvents()
+        self.assertTrue(ui.details_button.isVisible())
+        self.assertLess(ui.notice.height(), 90)
+        self.assertFalse(ui.error_details.isVisible())
+        ui.details_button.click()
+        self.assertTrue(ui.error_details.isVisible())
+        self.assertEqual(ui.error_details.toPlainText(), message)
+        self.assertIs(ui.error_details.window(), ui)
+        self.assertTrue(ui.error_details.isReadOnly())
+        ui.status("已保存")
+        self.assertFalse(ui.notice.isVisible())
+        ui.status("发生错误", True)
+        self.assertFalse(ui.error_details.isVisible())
+        self.assertFalse(ui.details_button.isVisible())
+        next(b for b in ui.notice.findChildren(QPushButton) if b.text() == "关闭").click()
+        self.assertFalse(ui.notice.isVisible())
+
+    def test_version_preview_keeps_unsubmitted_portrait_notes_local_to_each_version(self):
+        p = self.ready_wardrobe(2)
+        w = self.ui.wardrobe_page
+        panel = w.portrait
+        first, worn = p.outfits()
+        alt = uuid4().hex
+        p.portrait(alt).parent.mkdir(parents=True)
+        shutil.copyfile(p.portrait(worn.sprite), p.portrait(alt))
+        write_json(p.portrait(alt).with_name("generation.json"), {"note": "浅色外套"})
+        p.add_portrait_candidate(worn.id, alt)
+        panel.refresh_versions(alt)
+        before = p.meta.read_bytes()
+        self.assertEqual(panel.note.toPlainText(), "浅色外套")
+        panel.note.setPlainText("改成米白色")
+        panel.versions.setCurrentIndex(panel.versions.findData(worn.sprite))
+        self.assertFalse(panel.approve.isVisible())
+        self.assertEqual(panel.note.toPlainText(), "")
+        panel.note.setPlainText("保留原色")
+        w.outfits.setCurrentIndex(w.outfits.findData(first.id))
+        self.assertEqual(panel.note.toPlainText(), "")
+        w.outfits.setCurrentIndex(w.outfits.findData(worn.id))
+        self.assertEqual(panel.note.toPlainText(), "保留原色")
+        panel.versions.setCurrentIndex(panel.versions.findData(alt))
+        self.assertTrue(panel.approve.isEnabled())
+        self.assertEqual(panel.note.toPlainText(), "改成米白色")
+        self.assertEqual(p.meta.read_bytes(), before)
+        self.assertEqual(p.desktop_outfit(), worn)
+        self.assertEqual(p.portrait_info(alt)["note"], "浅色外套")
+
+    def test_browsing_actions_avoids_full_rescans_and_defers_reading_the_reference_photo(self):
+        p = self.ready_wardrobe(3)
+        ui, w, page = self.ui, self.ui.wardrobe_page, self.ui.motion_page
+        shutil.copyfile(p.portrait(p.approved), p.photo_paths(ORIGINAL_OUTFIT)[0])
+        ui.set_stage(1)
+        with patch.object(p, "motion_counts", wraps=p.motion_counts) as scan:
+            for key in ("nod", "sit_nod", "wave"):
+                page.tree.setCurrentItem(page.items[key])
+                self.assertEqual(page.key, key)
+            scan.assert_not_called()
+            page.outfits.setCurrentIndex(0)
+            self.assertTrue(all(args.args[0] == p.approved for args in scan.call_args_list))
+        self.assertTrue(w.portrait.source.pixmap.isNull())
+        ui.set_stage(0)
+        self.assertFalse(w.portrait.source.pixmap.isNull())
+        self.assertEqual(w.portrait.upload.text(), "更换照片")
+        self.assertEqual(w.portrait.versions.currentData(), p.approved)
+
+    def test_sitting_version_previews_warn_before_dependent_actions_are_reset(self):
+        p = self.ready_wardrobe(1)
+
+        def clip(key):
+            version = uuid4().hex
+            directory = p.assets_for(p.approved, key) / version
+            directory.mkdir(parents=True)
+            for i in range(MOTION_BY_KEY[key].count):
+                shutil.copyfile(p.portrait(p.approved), directory / f"f{i + 1:02}.png")
+            write_json(directory / "generation.json", {"pose_standard": "side-left"})
+            return version
+
+        p.select_motion("idle_sit", clip("idle_sit"))
+        p.select_motion("sit_nod", clip("sit_nod"))
+        candidate = clip("idle_sit")
+        before = p.meta.read_bytes()
+        self.ui.set_stage(1)
+        page = self.ui.motion_page
+        page.tree.setCurrentItem(page.items["idle_sit"])
+        page.actions.setCurrentIndex(page.actions.findData(candidate))
+        self.assertTrue(page.version_warning.isVisible())
+        self.assertIn("1 个关联动作", page.version_warning.text())
+        self.assertEqual(p.meta.read_bytes(), before)
+        self.assertTrue(p.motion_paths("sit_nod"))
+        page.approve.click()
+        self.assertFalse(page.version_warning.isVisible())
+        self.assertFalse(p.motion_paths("sit_nod"))
+        self.assertEqual(page.play_buttons["sit_nod"].text(), "待同步")
+        self.assertEqual(len(p.motion_versions("sit_nod")), 1)
+        self.assertEqual(p.motion_paths("idle_sit")[0].parent.name, candidate)
+
+    def test_workflow_pages_fit_small_windows_with_long_names_in_both_themes(self):
+        ui = self.ui
+        p = self.ready_wardrobe(7)
+        p.rename("海边度假时穿的蓝色外套" * 2, outfit_id=p.desktop_outfit().id)
+        ui.wardrobe_page.rename_current()
+        ui.resize(1020, 690)
+        for _ in range(2):
+            for index, tab in ((0, 0), (0, 1), (1, None), (2, None)):
+                ui.set_stage(index)
+                if tab is not None:
+                    ui.wardrobe_page.tabs.setCurrentIndex(tab)
+                self.app.processEvents()
+                area = ui.stack.currentWidget()
+                self.assertEqual(area.horizontalScrollBar().maximum(), 0, (index, tab, ui.dark))
+                self.assertEqual(area.verticalScrollBar().maximum(), 0, (index, tab, ui.dark))
+                self.assertEqual(ui.width(), 1020)
+                self.assertEqual(ui.height(), 690)
+            ui.toggle_theme()
+
+    def test_empty_pages_link_back_to_the_next_useful_step(self):
+        p = self.add_pet()
+        ui, w = self.ui, self.ui.wardrobe_page
+        with patch("portrait_pet.studio.QFileDialog.getOpenFileName", return_value=("", "")) as opened:
+            QTest.mouseClick(w.portrait.source, Qt.LeftButton)
+            opened.assert_called_once()
+        ui.set_stage(1)
+        self.assertFalse(ui.motion_page.prompt.isVisible())
+        ui.motion_page.go_wardrobe.click()
+        self.assertEqual(ui.stack.currentIndex(), 0)
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        w.tabs.setCurrentIndex(1)
+        self.assertTrue(w.setup_pair.isVisible())
+        self.assertFalse(w.prompt.isVisible())
+        w.setup_pair.click()
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        ui.set_stage(2)
+        self.assertTrue(ui.desktop_page.go_wardrobe.isVisible())
+        self.assertFalse(ui.desktop_page.start.isVisible())
+        ui.desktop_page.go_wardrobe.click()
+        self.assertEqual(ui.stack.currentIndex(), 0)
+        self.assertFalse(p.approved)
+
+    def test_prompt_limit_is_visible_and_blocks_requests_in_all_editors(self):
+        p = self.ready_wardrobe(2)
+        ui = self.ui
+        for page, field, submit in (
+                (0, ui.portrait_page.note, ui.portrait_page.submit),
+                (0, ui.wardrobe_page.transform_note, ui.wardrobe_page.submit_transform),
+                (1, ui.motion_page.note, ui.motion_page.submit)):
+            ui.set_stage(page)
+            if page == 0:
+                ui.wardrobe_page.tabs.setCurrentIndex(int(field is ui.wardrobe_page.transform_note))
+            field.setPlainText("轻" * 301)
+            self.assertFalse(submit.isEnabled())
+            self.assertIn("超出 1 字", field.parentWidget().count.text())
+            with patch.object(ui, "start_job") as start:
+                submit.click()
+                start.assert_not_called()
+            field.setPlainText("轻" * 300)
+            self.assertTrue(submit.isEnabled())
+            self.assertEqual(field.parentWidget().count.text(), "300 / 300")
+        self.assertFalse(p.motion_notes())
+
+    def test_deployment_preview_uses_live_appearance_and_links_to_the_deployed_outfit(self):
+        p = self.ready_wardrobe(2)
+        ui = self.ui
+        ui.wardrobe_page.outfits.setCurrentIndex(0)
+        ui.set_stage(2)
+        d = ui.desktop_page
+        d.start.click()
+        self.assertTrue(d.stop.isVisible())
+        d.scale.setValue(80)
+        d.opacity.setValue(74)
+        self.assertEqual(d.preview.art_opacity, .74)
+        self.assertEqual(self.pet.opacity, 74)
+        width = d.preview.target.width()
+        d.scale.setValue(160)
+        self.assertAlmostEqual(d.preview.target.width(), width * 2, delta=2)
+        self.assertFalse(d.steps["posture"][1].isEnabled())
+        self.assertTrue(d.steps["outfit"][1].isEnabled())
+        before = d.intervals["outfit"].value()
+        d.steps["outfit"][1].click()
+        self.assertEqual(p.mean_interval("outfit"), before + 1)
+        d.edit_motions.click()
+        self.assertIs(ui.stack.currentWidget().widget(), ui.motion_page)
+        self.assertEqual(ui.motion_page.sprite, self.pet.sprite)
+
     def test_wardrobe_deployment_filters_tray_timers_and_restored_choice(self):
         p = self.desktop_project()
         o = p.create_outfit("花裙")
@@ -1174,7 +1491,9 @@ class StudioTest(unittest.TestCase):
         w.select_row(w.outfit_rows[ORIGINAL_OUTFIT], 0)
         self.assertEqual(w.selected_id(), ORIGINAL_OUTFIT)
         self.assertFalse(w.wear.isEnabled())
-        self.assertEqual(w.source.count(), 2)
+        self.assertEqual(w.source.count(), 1)
+        self.assertEqual(w.source.currentData(), b)
+        self.assertEqual(w.target_sprite(), p.approved)
         self.ui.set_stage(2)
         self.assertFalse(self.ui.desktop_page.intervals["outfit"].isEnabled())
         self.ui.set_stage(0)
@@ -1268,7 +1587,7 @@ class StudioTest(unittest.TestCase):
         pet.set_opacity(61)
         menu = QMenu()
         pet.populate_menu(menu)
-        next(a for a in menu.actions() if a.text() == "清除默认启动项").trigger()
+        next(a for a in menu.actions() if a.text() == "清除已保存的设置").trigger()
         page.stop.click()
         self.assertEqual(Library(self.base).settings["pet_defaults"], {})
         page.start.click()
@@ -1418,11 +1737,18 @@ class StudioTest(unittest.TestCase):
             page.tree.setCurrentItem(page.items[key])
             for count, interval in ((32, old_interval), (16, 90)):
                 version = versions[key][count]
+                before = p.meta.read_bytes()
+                deployed = pet.paths[key]
                 page.actions.setCurrentIndex(page.actions.findData(version))
                 self.assertEqual(page.player.timeline.count(), count)
                 self.assertEqual(page.player.timer.interval(), interval)
                 self.assertIn(f"{count} 帧", page.motion_badge.text())
-                self.assertTrue(page.items[key].text(0).endswith(str(count)))
+                self.assertEqual(before, p.meta.read_bytes())
+                self.assertEqual(pet.paths[key], deployed)
+                self.assertTrue(page.approve.isVisible() and page.approve.isEnabled())
+                page.approve.click()
+                self.assertFalse(page.approve.isVisible())
+                self.assertEqual(page.counts[key], count)
                 self.assertEqual(page.note.toPlainText(), f"{key} {count}")
                 pet.play_action(key)
                 self.assertEqual(pet.current, key)

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QLineE
 
 from .dialogs import StudioDialog
 from .catalog import FRAME_MS
+from .symbols import decorate
 from .worker import Worker
 from .widgets import Artboard, button, horizontal, label
 
@@ -52,7 +53,7 @@ class FrameDecoder(Worker):
 
 
 class FramePlayer(QWidget):
-    def __init__(self, empty, *, zoom_title=None, interval=FRAME_MS, selection=None, paired=False):
+    def __init__(self, empty, *, zoom_title=None, interval=FRAME_MS, paired=False):
         super().__init__()
         self.frames = []
         self.pixmaps = {}
@@ -65,16 +66,17 @@ class FramePlayer(QWidget):
         self.direction = 1
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
         self.preview = Artboard(empty)
+        self.preview.empty_symbol = "wardrobe" if paired else "motion"
         self.preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-        self.preview.setMinimumHeight(210)
+        self.preview.setMinimumHeight(130)
         self.reverse_preview = None
         self.reverse_frames = []
         if paired:
             self.reverse_preview = Artboard(empty)
             self.titles = []
-            columns = horizontal(spacing=12)
+            columns = self.columns = horizontal(spacing=12)
             for board in (self.preview, self.reverse_preview):
                 column = QVBoxLayout()
                 title = label("", "section")
@@ -82,7 +84,7 @@ class FramePlayer(QWidget):
                 title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
                 self.titles.append(title)
                 column.addWidget(title)
-                board.setMinimumSize(150, 195)
+                board.setMinimumSize(130, 124)
                 board.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
                 column.addWidget(board, 1)
                 columns.addLayout(column, 1)
@@ -90,18 +92,25 @@ class FramePlayer(QWidget):
         else:
             layout.addWidget(self.preview, 1)
         self.status = label("", "small")
-        self.play = button("播放", self.toggle_play)
-        self.previous = button("上一帧", partial(self.relative_frame, -1), "quiet")
-        self.next = button("下一帧", partial(self.relative_frame, 1), "quiet")
-        self.zoom = button("放大", self.open_zoom, "quiet")
+        self.play = decorate(button("播放", self.toggle_play, "play"), "play", 16)
+        self.previous = decorate(button("", partial(self.relative_frame, -1), "tool"), "previous", 16)
+        self.next = decorate(button("", partial(self.relative_frame, 1), "tool"), "next", 16)
+        self.previous.setAccessibleName("上一帧")
+        self.next.setAccessibleName("下一帧")
+        self.zoom = decorate(button("放大", self.open_zoom, "quiet"), "zoom", 16)
         if not zoom_title:
             self.zoom.hide()
-        self.previous.setToolTip("← 或小键盘 4，长按按原速后退")
-        self.next.setToolTip("→ 或小键盘 6，长按按原速前进")
-        controls = horizontal(self.play, self.previous, self.next, self.status, None, self.zoom)
-        if selection is not None:
-            controls.addWidget(selection)
-        layout.addLayout(controls)
+        self.previous.setToolTip("上一帧 · ← 或小键盘 4，长按按原速后退")
+        self.next.setToolTip("下一帧 · → 或小键盘 6，长按按原速前进")
+        self.status.setAlignment(Qt.AlignCenter)
+        self.status.setFixedWidth(68)
+        self.timing = label("", "small")
+        controls = horizontal(self.play, self.previous, self.status, self.next, None,
+                              self.timing, self.zoom, spacing=6)
+        self.controls = QWidget()
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.controls.setLayout(controls)
+        layout.addWidget(self.controls)
         self.timeline = QListWidget()
         self.timeline.setAccessibleName("逐帧时间轴")
         self.timeline.setViewMode(QListView.IconMode)
@@ -109,9 +118,11 @@ class FramePlayer(QWidget):
         self.timeline.setWrapping(False)
         self.timeline.setResizeMode(QListView.Adjust)
         self.timeline.setMovement(QListView.Static)
-        self.timeline.setIconSize(QSize(51, 51))
-        self.timeline.setGridSize(QSize(63, 78))
-        self.timeline.setFixedHeight(90 if paired else 96)
+        self.timeline.setObjectName("timeline")
+        self.timeline.setIconSize(QSize(47, 47))
+        self.timeline.setGridSize(QSize(59, 69))
+        self.timeline.setFixedHeight(82)
+        self.timeline.setHorizontalScrollMode(QListView.ScrollPerPixel)
         self.timeline.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.timeline.currentRowChanged.connect(self.scrub)
         self.timeline.itemClicked.connect(lambda *_: self.pause())
@@ -124,6 +135,11 @@ class FramePlayer(QWidget):
 
     def set_directions(self, source, target):
         self.directions = (source, target)
+        paired = bool(source and target)
+        for title in self.titles:
+            title.setVisible(paired)
+        self.reverse_preview.setVisible(paired)
+        self.columns.setStretch(1, int(paired))
         self.fit_titles()
 
     def fit_titles(self):
@@ -140,6 +156,9 @@ class FramePlayer(QWidget):
 
     def set_frames(self, frames, *, hold_last=False, reverse=None):
         self.hold_last = hold_last and len(frames) > 1
+        self.timing.setText(f"{self.timer.interval()} 毫秒 / 帧" if frames else "")
+        self.timeline.setVisible(bool(frames))
+        self.controls.setVisible(bool(frames))
         self.play.setToolTip("从第一帧播放一次，停在最后一帧" if self.hold_last else "从第一帧播放一轮，然后回到第一帧")
         self.pause()
         if self.enlarged:

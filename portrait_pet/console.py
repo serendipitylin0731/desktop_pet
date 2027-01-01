@@ -5,12 +5,12 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from .catalog import ASSETS
-from .store import ORIGINAL_OUTFIT
 from .widgets import GenerationSpinner, label, selection_overlay
 
 
 @dataclass
 class ConsolePortrait:
+    outfit_id: str
     photo: QImage
     overlay: QImage
     versions: list[str]
@@ -20,7 +20,13 @@ class ConsolePortrait:
     note: str
 
 
-def load_console_portrait(project, outfit_id=ORIGINAL_OUTFIT):
+def outfit_cover(project, outfit):
+    """Prefer the applied version. A first draft is only a thumbnail, never deployable."""
+    return outfit.sprite or next(iter(project.outfit_versions(outfit.id)), None)
+
+
+def load_console_portrait(project, outfit_id=None, *, include_photo=True):
+    outfit_id = outfit_id or project.desktop_outfit().id
     source, selection = project.photo_paths(outfit_id)
     versions = project.outfit_versions(outfit_id)
     approved = project.outfit(outfit_id).sprite
@@ -30,9 +36,10 @@ def load_console_portrait(project, outfit_id=ORIGINAL_OUTFIT):
         # Earlier releases recorded the source of a refinement, but not its preview selection.
         refined = latest and approved and latest != approved and project.portrait_info(latest).get("base") == approved
         selected = latest if refined else approved or latest
-    photo = QImage(str(source)) if source.is_file() else QImage()
+    photo = QImage(str(source)) if include_photo and source.is_file() else QImage()
     return ConsolePortrait(
-        photo, selection_overlay(selection, photo.size()), versions, approved, selected,
+        outfit_id, photo, selection_overlay(selection, photo.size()) if include_photo else QImage(),
+        versions, approved, selected,
         QImage(str(project.portrait(selected))) if selected else QImage(),
         project.portrait_info(selected).get("note", "") if selected else "",
     )

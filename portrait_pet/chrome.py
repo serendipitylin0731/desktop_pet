@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 from . import APP_NAME
 from .catalog import ASSETS
 from .theme import surface_color
+from .symbols import decorate
 from .widgets import button, horizontal, label
 
 
@@ -55,6 +56,7 @@ class TitleBar(QWidget):
         name = label(APP_NAME, "windowBrand")
         name.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.location = label("", "windowLocation")
+        self.location.setMaximumWidth(316)
         self.location.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.minimize = WindowControl("minimize", "最小化", window.showMinimized, self)
         self.maximize = WindowControl("maximize", "最大化", self.toggle_maximize, self)
@@ -72,12 +74,14 @@ class TitleBar(QWidget):
 
     def update_theme(self):
         mode = "浅色模式" if self.window.dark else "深色模式"
+        decorate(self.theme, "sun" if self.window.dark else "moon", 17)
         self.theme.setText(mode)
         self.theme.setAccessibleName("切换到" + mode)
         self.theme.setToolTip("切换到" + mode)
 
     def set_location(self, text):
-        self.location.setText(f"/  {text}" if text else "")
+        full = f"/  {text}" if text else ""
+        self.location.setText(self.location.fontMetrics().elidedText(full, Qt.ElideRight, 310))
 
     def sync_state(self):
         maximized = self.window.isMaximized()

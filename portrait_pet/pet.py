@@ -463,9 +463,9 @@ class DesktopPet(QWidget):
         through.setCheckable(True)
         through.setChecked(self.through)
         through.triggered.connect(self.set_through)
-        menu.addAction("设为默认启动项", self.save_defaults)
+        menu.addAction("保存当前设置", self.save_defaults)
         if self.defaults():
-            menu.addAction("清除默认启动项", self.clear_defaults)
+            menu.addAction("清除已保存的设置", self.clear_defaults)
         menu.addSeparator()
         menu.addAction("打开工作台", self.open_studio)
         menu.addAction("退出工坊和桌宠", self.exit_app)

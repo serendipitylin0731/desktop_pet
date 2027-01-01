@@ -253,9 +253,9 @@ def transform_sync_plan(project, changed=None):
 def make_transform(project, source, target, provider, note, progress, cancelled):
     root = project.transform_dir(source, target)
     if cancelled.is_set():
-        raise Stopped("已取消生成变装过程。")
+        raise Stopped("已取消生成换装过程。")
     before, after = standing_anchor(project, source), standing_anchor(project, target)
-    progress("正在核对双向变装的站姿……")
+    progress("正在核对双向换装的站姿……")
     with Image.open(before) as first, Image.open(after) as last:
         sweep = OutfitSweep(first.convert("RGBA"), last.convert("RGBA"), note)
     review = OutfitReview(sweep)
@@ -265,7 +265,7 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
     try:
         for index, frame in enumerate(sweep.frames(), 1):
             if cancelled.is_set():
-                raise Stopped("已取消生成变装过程。")
+                raise Stopped("已取消生成换装过程。")
             path = work / f"f{index:02}.png"
             if index in (1, TRANSFORM_COUNT):
                 copyfile(before if index == 1 else after, path)
@@ -273,9 +273,9 @@ def make_transform(project, source, target, provider, note, progress, cancelled)
                 save_png(frame, path)
             with Image.open(path) as saved:
                 review.check(saved)
-            progress(f"双向变装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
+            progress(f"双向换装已合成并检查 {index}/{TRANSFORM_COUNT} 帧")
         if cancelled.is_set():
-            raise Stopped("已取消生成变装过程。")
+            raise Stopped("已取消生成换装过程。")
         write_json(work / "generation.json", {
             "note": note, "model": "local-outfit-sweep", "renderer": VERSION,
             "pair_revision": time_ns(),

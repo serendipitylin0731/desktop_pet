@@ -5,9 +5,9 @@ from PIL import Image
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListView, QPlainTextEdit,
-                               QPushButton, QSlider, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSlider, QStyle, QVBoxLayout, QWidget)
 
-from .catalog import ASSETS
+from .symbols import symbol
 from .theme import surface_color
 
 
@@ -19,6 +19,39 @@ def label(text, style="", *, wrap=False):
     return widget
 
 
+def set_badge(widget, text, *, ready=False):
+    widget.setText(text)
+    name = "ready" if ready else "badge"
+    if widget.objectName() != name:
+        widget.setObjectName(name)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+class ElidedLabel(QLabel):
+    """Never let a user-supplied name push adjacent controls off screen."""
+    def __init__(self, style=""):
+        super().__init__()
+        self.setObjectName(style)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.full_text = ""
+
+    def setText(self, text):
+        self.full_text = text
+        self.setAccessibleName(text)
+        self.fit()
+
+    def fit(self):
+        short = self.fontMetrics().elidedText(self.full_text, Qt.ElideRight, self.contentsRect().width())
+        self.setToolTip(self.full_text if short != self.full_text else "")
+        super().setText(short)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 def button(text, action=None, style=""):
     widget = QPushButton(text)
     widget.setObjectName(style)
@@ -28,12 +61,16 @@ def button(text, action=None, style=""):
 
 
 class GenerationButton(QPushButton):
-    def __init__(self, studio, text, action, style="primary", hint=""):
+    def __init__(self, studio, text, action, style="primary", hint="", note=None):
         super().__init__(text)
         self.studio = studio
         self.caption = text
         self.hint = hint
         self.action = action
+        self.note = note
+        self.state = (False, None, None)
+        if note is not None:
+            note.textChanged.connect(self.check_note)
         self.setObjectName(style)
         self.setToolTip(hint)
         self.clicked.connect(self.toggle_job)
@@ -44,20 +81,48 @@ class GenerationButton(QPushButton):
         elif not self.studio.busy:
             self.action()
 
+    def check_note(self):
+        self.update_state(*self.state)
+
     def update_state(self, ready, caption=None, hint=None):
+        self.state = ready, caption, hint
         if self.studio.is_stop_button(self):
             stopping = self.studio.worker.cancelled.is_set()
             self.setEnabled(not stopping)
             self.setText("正在停止…" if stopping else "停止生成")
             self.setToolTip("等待当前请求结束" if stopping else "停止本次生成")
         else:
+            if self.note and len(self.note.toPlainText().strip()) > 300:
+                ready, hint = False, "提示词最多 300 字"
             self.setEnabled(ready and not self.studio.busy)
             self.setText(caption or self.caption)
             self.setToolTip(self.hint if hint is None else hint)
 
 
+class ChoiceBox(QComboBox):
+    """A wheel gesture over a closed menu should scroll the page, not change the edit target."""
+    def wheelEvent(self, event):
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if not self.isEditable() and option.currentText:
+            field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+            inset = 6 if option.currentIcon.isNull() else option.iconSize.width() + 10
+            option.currentText = option.fontMetrics.elidedText(option.currentText, Qt.ElideRight, field.width() - inset)
+
+    def showPopup(self):
+        view = self.view()
+        width = max(self.width(), view.sizeHintForColumn(0) + 42)
+        view.setMinimumWidth(min(self.screen().availableGeometry().width() - 40, width))
+        super().showPopup()
+
+
 def combo(name):
-    widget = QComboBox()
+    widget = ChoiceBox()
     view = QListView()
     view.setSpacing(2)
     widget.setView(view)
@@ -177,16 +242,19 @@ def selection_overlay(selection, size):
 class Artboard(QWidget):
     dropped = Signal(str)
     edited = Signal()
+    requested = Signal()
 
     def __init__(self, empty, *, importable=False, checker=True):
         super().__init__()
-        self.setMinimumSize(220, 255)
+        self.setMinimumSize(135, 155)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.setAcceptDrops(importable)
         self.checker = checker
         self.empty = empty
         self.pixmap = QPixmap()
         self.overlay = QImage()
-        self.logo = QPixmap(str(ASSETS / "logo.png"))
+        self.empty_symbol = "photo" if importable else "wardrobe"
+        self.art_scale = self.art_opacity = 1.
         self.overlay_visible = False
         self.marking = False
         self.brush = 35
@@ -209,7 +277,7 @@ class Artboard(QWidget):
     def target(self):
         if self.pixmap.isNull():
             return QRectF()
-        fit = self.pixmap.size().scaled(self.size() - QSize(14, 14), Qt.KeepAspectRatio)
+        fit = self.pixmap.size().scaled((self.size() - QSize(14, 14)) * self.art_scale, Qt.KeepAspectRatio)
         return QRectF((self.width()-fit.width())/2, (self.height()-fit.height())/2, fit.width(), fit.height())
 
     def sizeHint(self):
@@ -222,6 +290,12 @@ class Artboard(QWidget):
 
     def set_pixmap(self, pixmap):
         self.pixmap = pixmap
+        self.update()
+
+    def set_empty(self, text):
+        self.empty = text
+        if not self.loading:
+            self.setAccessibleName(text)
         self.update()
 
     def set_brush_mode(self, enabled):
@@ -248,11 +322,11 @@ class Artboard(QWidget):
             clip = QPainterPath()
             clip.addRoundedRect(surface, 10, 10)
             painter.setClipPath(clip)
-            painter.fillRect(surface, surface_color("#f4f0e8", "#302b27") if self.checker else surface_color("#eee8de", "#352e28"))
-            if self.checker:
-                tile = 16
+            painter.fillRect(surface, surface_color("#f8f5f0", "#2a2623") if self.checker else surface_color("#f4efe8", "#28231f"))
+            if self.checker and not self.pixmap.isNull() and not self.loading:
+                tile = 14
                 painter.setPen(Qt.NoPen)
-                painter.setBrush(surface_color("#eae4d9", "#3a322c"))
+                painter.setBrush(surface_color("#f1ede6", "#302b27"))
                 for y in range(0, self.height(), tile):
                     offset = (y // tile % 2) * tile
                     for x in range(offset, self.width(), tile * 2):
@@ -263,18 +337,22 @@ class Artboard(QWidget):
                 box = QRectF(20, top, self.width() - 40, self.height() - top - 8)
                 painter.drawText(box, Qt.AlignHCenter | Qt.TextWordWrap, self.loading)
             elif self.pixmap.isNull():
-                painter.setOpacity(0.30)
-                centered = QRectF((self.width()-50)/2, self.height()/2-53, 50, 50)
-                painter.drawPixmap(centered, self.logo, QRectF(self.logo.rect()))
+                painter.setOpacity(.62)
+                symbol(self.empty_symbol, 34).paint(painter, (self.width() - 34) // 2, self.height() // 2 - 41, 34, 34)
                 painter.setOpacity(1.0)
                 painter.setPen(surface_color("#6e6258", "#c4b4a4"))
-                painter.drawText(QRectF(16, self.height()/2+12, self.width()-32, 44), Qt.AlignHCenter | Qt.TextWordWrap, self.empty)
+                painter.drawText(QRectF(10, self.height()/2+6, self.width()-20, 64), Qt.AlignHCenter | Qt.TextWordWrap, self.empty)
             else:
+                painter.setOpacity(self.art_opacity)
                 painter.drawPixmap(self.target, self.pixmap, QRectF(self.pixmap.rect()))
+                painter.setOpacity(1.)
                 if (self.marking or self.overlay_visible) and not self.overlay.isNull():
                     painter.drawImage(self.target, self.overlay)
             painter.setClipping(False)
-            painter.setPen(QPen(surface_color("#e1d8ca", "#594b40"), 1))
+            outline = QPen(surface_color("#ded4c7", "#55493f"), 1)
+            if self.pixmap.isNull() and self.acceptDrops():
+                outline.setStyle(Qt.DashLine)
+            painter.setPen(outline)
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(surface, 10, 10)
 
@@ -292,6 +370,9 @@ class Artboard(QWidget):
         if event.button() == Qt.LeftButton and self.last_point is not None:
             self.last_point = None
             self.edited.emit()
+        elif (event.button() == Qt.LeftButton and self.acceptDrops() and self.pixmap.isNull()
+              and self.rect().contains(event.position().toPoint())):
+            self.requested.emit()
 
     def stroke(self, start, end):
         if self.overlay.isNull():
